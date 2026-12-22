@@ -184,9 +184,672 @@ nav button{flex:1;max-width:220px;min-height:58px;display:grid;justify-items:cen
 nav button[aria-current=page]{color:#10202e;background:var(--sole);font-weight:800}
 </style>
 <nav id="tab" aria-label="Sezioni"></nav>
-<script src="motore.js"></script>
-<script src="disegni.js"></script>
-<script src="guida.js"></script>
-<script src="app.js"></script>
+<script>
+// Calcoli puri: sole, esposizione, fuoco, lettura EXIF. Nessun accesso alla pagina.
+const Motore = (() => {
+  const R = Math.PI / 180, GIORNO = 86400000;
+
+  // Posizione del sole (formule astronomiche a bassa precisione, errore di pochi centesimi di grado).
+  function sole(ms, lat, lon) {
+    const d = ms / GIORNO + 2440587.5 - 2451545;
+    const M = R * (357.5291 + 0.98560028 * d);
+    const L = M + R * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)) + R * 102.9372 + Math.PI;
+    const e = R * 23.4397;
+    const dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const ra = Math.atan2(Math.sin(L) * Math.cos(e), Math.cos(L));
+    const H = R * (280.16 + 360.9856235 * d) + R * lon - ra, f = R * lat;
+    const alt = Math.asin(Math.sin(f) * Math.sin(dec) + Math.cos(f) * Math.cos(dec) * Math.cos(H));
+    const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(f) - Math.tan(dec) * Math.cos(f));
+    return { alt: alt / R, az: ((az / R + 180) % 360 + 360) % 360, ora: ((H / R + 180) % 360 + 360) % 360 - 180 };
+  }
+
+  // Luna: altezza, angolo orario e parte illuminata (formule semplificate, bastano per un disegno e un consiglio).
+  function luna(ms, lat, lon) {
+    const d = ms / GIORNO + 2440587.5 - 2451545, e = R * 23.4397;
+    const L = R * (218.316 + 13.176396 * d), M = R * (134.963 + 13.064993 * d), F = R * (93.272 + 13.22935 * d);
+    const l = L + R * 6.289 * Math.sin(M), b = R * 5.128 * Math.sin(F);
+    const ra = Math.atan2(Math.sin(l) * Math.cos(e) - Math.tan(b) * Math.sin(e), Math.cos(l));
+    const dec = Math.asin(Math.sin(b) * Math.cos(e) + Math.cos(b) * Math.sin(e) * Math.sin(l));
+    const H = R * (280.16 + 360.9856235 * d) + R * lon - ra, f = R * lat;
+    const alt = Math.asin(Math.sin(f) * Math.sin(dec) + Math.cos(f) * Math.cos(dec) * Math.cos(H));
+    const Ms = R * (357.5291 + 0.98560028 * d), ls = Ms + R * (1.9148 * Math.sin(Ms)) + R * 102.9372 + Math.PI;
+    const el = ((l - ls) / R % 360 + 360) % 360;
+    return { alt: alt / R, ora: ((H / R + 180) % 360 + 360) % 360 - 180, luce: (1 - Math.cos(el * R)) / 2, cresce: el < 180 };
+  }
+
+  // Istanti della giornata in cui il sole attraversa una certa altezza.
+  function passaggi(inizio, lat, lon, quota) {
+    const r = { sale: null, scende: null }, P = 120000;
+    let a = sole(inizio, lat, lon).alt - quota;
+    for (let t = inizio + P; t <= inizio + GIORNO; t += P) {
+      const b = sole(t, lat, lon).alt - quota;
+      if (a < 0 && b >= 0) r.sale = t - P * b / (b - a);
+      if (a >= 0 && b < 0) r.scende = t - P * b / (b - a);
+      a = b;
+    }
+    return r;
+  }
+
+  // Luce di un paesaggio (EV a ISO 100) con cielo sereno, per altezza del sole.
+  const TAB = [[-18, -5], [-15, -3], [-12, -1], [-10, 1], [-8, 3.5], [-6, 6], [-4, 9], [-0.8, 12], [5, 13], [10, 14], [15, 14.5], [30, 15]];
+  function evSereno(alt) {
+    if (alt <= -18) return -5;
+    if (alt >= 30) return 15;
+    let i = 1; while (TAB[i][0] < alt) i++;
+    const [x0, y0] = TAB[i - 1], [x1, y1] = TAB[i];
+    return y0 + (y1 - y0) * (alt - x0) / (x1 - x0);
+  }
+  const evCielo = (alt, nubi) => evSereno(alt) - 3 * nubi * nubi;
+
+  const LENTI = {
+    a: { nome: '10-18', min: 10, max: 18, std: 10, ap: [[10, 4.5], [12, 5], [15, 5.6]] },
+    b: { nome: '18-55', min: 18, max: 55, std: 18, ap: [[18, 3.5], [24, 4], [29, 4.5], [39, 5], [47, 5.6]] },
+    c: { nome: '75-300', min: 75, max: 300, std: 100, ap: [[75, 4], [90, 4.5], [130, 5], [180, 5.6]] }
+  };
+  const apertura = (l, f) => LENTI[l].ap.filter(x => x[0] <= f).pop()[1];
+
+  const TEMPI = [30, 25, 20, 15, 13, 10, 8, 6, 5, 4, 3.2, 2.5, 2, 1.6, 1.3, 1, .8, .6, .5, .4, .3]
+    .concat([4, 5, 6, 8, 10, 13, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000].map(x => 1 / x));
+  const vicino = t => TEMPI.reduce((a, b) => Math.abs(Math.log2(b / t)) < Math.abs(Math.log2(a / t)) ? b : a);
+  const scrivi = t => t < .29 ? '1/' + Math.round(1 / t) : String(t).replace('.', ',') + ' s';
+  // Come il tempo appare nel mirino della Canon: 250 vuol dire 1/250, 0"5 mezzo secondo, 2" due secondi.
+  const canon = t => t < .29 ? String(Math.round(1 / t)) : String(Math.floor(t)) + '"' + (t % 1 ? String(Math.round(t % 1 * 10)) : '');
+  const canonF = N => N < 10 ? N.toFixed(1) : String(N);
+  // f/8, f/11 e simili sono nomi arrotondati: per i conti serve il valore vero.
+  const vero = N => Math.pow(2, Math.round(6 * Math.log2(N)) / 6);
+  const tempo = (ev, N, iso) => vero(N) ** 2 / Math.pow(2, ev) * 100 / iso;
+
+  // o: {ev, lente, f, scena, cav, is, vicino}
+  function esponi(o) {
+    const w = apertura(o.lente, o.f), av = [], N0 = o.vicino ? 11 : 8, W = Math.max(5.6, w);
+    let ev = o.ev, prove, limite;
+    if (o.scena === 'stelle') {
+      const t = vicino(Math.min(20, 300 / (1.6 * o.f)));
+      const iso = o.f <= 24 ? 3200 : 6400;
+      return { N: w, t, iso, limite: t, av, w, mosso: !o.cav };
+    }
+    if (o.scena === 'citta') ev = Math.max(ev, 3);
+    if (o.scena === 'sole') ev += 1;
+    if (o.scena === 'acqua') {
+      for (const N of [N0, 11, 16]) {
+        const t = tempo(ev, N, 100);
+        if (N >= N0 && t >= .8 && t <= 30.5) return { N, t: vicino(t), iso: 100, av, w, limite: 30, mosso: !o.cav };
+      }
+      if (tempo(ev, 16, 100) < .8) {
+        const t = tempo(ev, 16, 100), nd = Math.ceil(Math.log2(1 / t));
+        return { N: 16, t: vicino(t), iso: 100, av, w, limite: 30, nd, mosso: !o.cav && t > 1 / (1.6 * o.f) };
+      }
+    }
+    const N1 = o.scena === 'sole' ? 11 : N0;
+    if (o.cav || o.scena === 'acqua') {
+      limite = 30.5;
+      prove = [[N1, 100], [8, 100], [W, 100], [w, 100], [w, 200], [w, 400], [w, 800], [w, 1600], [w, 3200], [w, 6400]];
+    } else {
+      // Regola del reciproco con crop 1,6; allo stabilizzatore accredito solo 2 stop.
+      limite = Math.min(1 / 15, (o.is ? 4 : 1) / (1.6 * o.f));
+      prove = [[N1, 100], [N1, 200], [N1, 400], [8, 400], [W, 400], [W, 800], [W, 1600], [W, 3200], [w, 3200], [w, 6400]];
+    }
+    let s;
+    for (const [N, iso] of prove) {
+      const t = tempo(ev, N, iso);
+      s = { N, iso, t: vicino(Math.min(30, t)), grezzo: t };
+      if (t <= limite * 1.1) break;
+    }
+    return { ...s, av, w, limite, buio: s.grezzo > 33, mosso: !o.cav && s.grezzo > limite * 1.1 };
+  }
+
+  // Iperfocale in metri, cerchio di confusione 0,019 mm (APS-C Canon).
+  function fuoco(f, N) {
+    const H = (f * f / (vero(N) * .019) + f) / 1000, s = H * 1.5;
+    return { H, s, vicino: s * (H - f / 1000) / (H + s - 2 * f / 1000) };
+  }
+
+  // Cerca il blocco Exif in un JPEG o HEIC e ne ricava la luce della scena.
+  function exif(buf) {
+    const u = new Uint8Array(buf), v = new DataView(buf);
+    for (let i = 0; i + 14 < u.length; i++) {
+      if (u[i] !== 69 || u[i + 1] !== 120 || u[i + 2] !== 105 || u[i + 3] !== 102 || u[i + 4] || u[i + 5]) continue;
+      try {
+        const b = i + 6, le = u[b] === 73;
+        if (!(le && u[b + 1] === 73) && !(u[b] === 77 && u[b + 1] === 77)) continue;
+        if (v.getUint16(b + 2, le) !== 42) continue;
+        const ifd = p => {
+          const m = {}, n = v.getUint16(b + p, le);
+          for (let k = 0; k < n; k++) {
+            const q = b + p + 2 + k * 12, tag = v.getUint16(q, le), tipo = v.getUint16(q + 2, le), num = v.getUint32(q + 4, le);
+            if (tipo === 3) m[tag] = v.getUint16(q + 8, le);
+            else if (tipo === 4) m[tag] = v.getUint32(q + 8, le);
+            else if (tipo === 5 || tipo === 10) {
+              const z = b + v.getUint32(q + 8, le), g = tipo === 5 ? 'getUint32' : 'getInt32';
+              m[tag] = v[g](z, le) / v[g](z + 4, le);
+            } else if (tipo === 2 && num > 4) m[tag] = String.fromCharCode(...u.subarray(b + v.getUint32(q + 8, le), b + v.getUint32(q + 8, le) + num - 1));
+          }
+          return m;
+        };
+        const m0 = ifd(v.getUint32(b + 4, le));
+        if (!m0[0x8769]) continue;
+        const m = ifd(m0[0x8769]), t = m[0x829a], N = m[0x829d], iso = m[0x8827];
+        if (!(t > 0 && N > 0 && iso > 0)) continue;
+        const d = /^(\d+):(\d+):(\d+) (\d+):(\d+):(\d+)/.exec(m[0x9003] || '');
+        return {
+          t, N, iso, modello: m0[0x110] || '',
+          ev: Math.log2(N * N / t) - Math.log2(iso / 100) + (Number.isFinite(m[0x9204]) ? m[0x9204] : 0),
+          quando: d ? new Date(d[1], d[2] - 1, d[3], d[4], d[5], d[6]).getTime() : null
+        };
+      } catch (e) { /* falso positivo: continua a cercare */ }
+    }
+    return null;
+  }
+
+  return { sole, luna, passaggi, TEMPI, tempo, evSereno, evCielo, LENTI, apertura, esponi, fuoco, exif, scrivi, canon, canonF, vicino };
+})();
+if (typeof module !== 'undefined') module.exports = Motore;
+</script>
+<script>
+// Tutti i disegni: paesaggio, macchina, obiettivo, mirino, diaframma. Solo testo SVG, nessun accesso alla pagina.
+const Disegni = (() => {
+  const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+  const mix = (a, b, k) => '#' + hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * k).toString(16).padStart(2, '0')).join('');
+  // altezza del sole: alto cielo, metà cielo, orizzonte, mare, costa lontana, costa vicina
+  const CIELI = [
+    [-18, '#040a1f', '#0a1738', '#1b2f5c', '#0a1530', '#081027', '#03060f'],
+    [-9, '#0b1a48', '#2c3a7a', '#8a5f93', '#1a2550', '#131b3e', '#070b1c'],
+    [-4, '#1b3170', '#74548f', '#f58a72', '#4b3f70', '#2b2650', '#110f26'],
+    [1, '#27477f', '#c9706b', '#ffb65c', '#8a5866', '#4c2f4a', '#1e1326'],
+    [9, '#1b5790', '#6fa6c4', '#ffe0a3', '#3b7c98', '#2f5a6c', '#12262f'],
+    [28, '#0f5596', '#3b9ad6', '#c5ebf7', '#0f86a6', '#1f6277', '#0b2a35']];
+  function tinte(alt, nubi = 0) {
+    let i = 1; while (i < CIELI.length - 1 && CIELI[i][0] < alt) i++;
+    const A = CIELI[i - 1], B = CIELI[i], k = Math.max(0, Math.min(1, (alt - A[0]) / (B[0] - A[0])));
+    const c = A.slice(1).map((v, j) => mix(v, B[j + 1], k)), g = mix('#141b2b', '#8796a1', Math.max(0, Math.min(1, (alt + 8) / 16))), n = Math.min(1, nubi) ** 2 * .6;
+    return [mix(c[0], mix(g, '#1c2c3c', .5), n), mix(c[1], g, n), mix(c[2], g, n), mix(c[3], g, n * .7), mix(c[4], g, n * .4), c[5]];
+  }
+  let seme = 7; const caso = () => (seme = (seme * 16807) % 2147483647) / 2147483647;
+  const STELLE = Array.from({ length: 130 }, () => [caso(), caso(), caso()]);
+  const NUVOLE = [[.2, .5, 1.1], [.72, .34, 1.4], [.5, .7, .9], [.93, .62, 1], [.05, .27, 1.2], [.4, .22, 1.3]];
+  const fermo = (o, c, a = 1) => `<stop offset="${o}" stop-color="${c}" stop-opacity="${a}"/>`;
+
+  // o: {W, H, id, sole:{alt,ora}, luna, nubi, orizzonte, percorso}
+  function paesaggio(o) {
+    const { W, H, id, sole: S } = o, nubi = Math.min(1, o.nubi || 0), hz = H * (o.orizzonte || .58), [c1, c2, c3, mare, lontano, vicino] = tinte(S.alt, nubi);
+    const u = Math.min(H / 640, 1.15), x = q => W / 2 + q / 180 * W * .56, y = a => hz - a / 75 * hz * .82;
+    const sx = x(S.ora), sy = y(S.alt), caldo = S.alt < 12 ? '#ffb45e' : '#fff2c2', forza = Math.max(0, Math.min(1, (S.alt + 7) / 7)) * (1 - nubi * .7);
+    const buio = Math.max(0, Math.min(1, (-S.alt - 5) / 9)) * (1 - nubi);
+    let s = `<defs><linearGradient id="${id}c" x2="0" y2="1">${fermo(0, c1)}${fermo(.55, c2)}${fermo(1, c3)}</linearGradient>
+      <linearGradient id="${id}m" x2="0" y2="1">${fermo(0, mix(mare, c3, .5))}${fermo(.25, mare)}${fermo(1, mix(mare, vicino, .75))}</linearGradient>
+      <radialGradient id="${id}a">${fermo(0, caldo, .95)}${fermo(.25, caldo, .42)}${fermo(1, caldo, 0)}</radialGradient>
+      <radialGradient id="${id}n">${fermo(0, mix(c3, '#ffffff', S.alt > 0 ? .55 : .1), .75)}${fermo(1, c3, 0)}</radialGradient>
+      <linearGradient id="${id}t" x2="0" y2="1">${fermo(0, mix(vicino, c2, .22))}${fermo(.4, vicino)}</linearGradient>
+      <clipPath id="${id}s"><rect width="${W}" height="${hz}"/></clipPath></defs>
+      <rect width="${W}" height="${hz + 1}" fill="url(#${id}c)"/>`;
+    if (buio > 0) s += `<g fill="#fff" opacity="${buio}">` + STELLE.map(([a, b, r]) => `<circle cx="${(a * W).toFixed(1)}" cy="${(b * hz * .92).toFixed(1)}" r="${(.4 + r * r * 1.3).toFixed(2)}" opacity="${(.35 + r * .65).toFixed(2)}"/>`).join('') + '</g>';
+    if (o.percorso) s += `<path d="${o.percorso.map((p, i) => (i ? 'L' : 'M') + x(p.ora).toFixed(1) + ' ' + y(p.alt).toFixed(1)).join('')}" clip-path="url(#${id}s)" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round"/>`;
+    const L = o.luna;
+    if (L && L.alt > 0 && S.alt < 4) {
+      const lx = x(L.ora), ly = Math.max(y(L.alt), H * (o.percorso ? .27 : .1)), r = 15 * u, w = r * Math.abs(1 - 2 * L.luce), piena = L.luce > .5;
+      s += `<g transform="translate(${lx} ${ly}) ${L.cresce ? '' : 'scale(-1 1)'}" opacity="${1 - nubi * .7}"><circle r="${r * 3.4}" fill="url(#${id}n)" opacity="${.5 * L.luce}"/><circle r="${r}" fill="#fff" opacity=".12"/><path d="M0 ${-r}A${r} ${r} 0 0 1 0 ${r}A${w} ${r} 0 0 ${piena ? 1 : 0} 0 ${-r}Z" fill="#fdf6e0"/></g>`;
+    }
+    if (forza > 0) s += `<g clip-path="url(#${id}s)"><circle cx="${sx}" cy="${sy}" r="${210 * u}" fill="url(#${id}a)" opacity="${forza}"/>${S.alt > -1.5 ? `<circle cx="${sx}" cy="${sy}" r="${25 * u}" fill="${S.alt < 8 ? '#fff0c9' : '#fffdf2'}" opacity="${1 - nubi * .6}"/>` : ''}</g>`;
+    const quante = Math.round(nubi * NUVOLE.length + (nubi > .05 ? 1 : 0));
+    s += NUVOLE.slice(0, quante).map(([a, b, k]) => [[0, 0, 95, 15], [-42, 7, 62, 11], [48, 8, 74, 11], [8, -8, 48, 13]].map(([dx, dy, rx, ry]) => `<ellipse cx="${a * W + dx * k * u}" cy="${b * hz + dy * k * u}" rx="${rx * k * u}" ry="${ry * k * u}" fill="url(#${id}n)"/>`).join('')).join('');
+    // costa lontana, mare e riflesso
+    s += `<path d="M0 ${hz}V${hz - 34 * u}Q${W * .12} ${hz - 46 * u} ${W * .24} ${hz - 22 * u}T${W * .46} ${hz}Z" fill="${mix(lontano, c3, .45)}"/><path d="M${W} ${hz}V${hz - 20 * u}Q${W * .9} ${hz - 24 * u} ${W * .8} ${hz - 8 * u}T${W * .66} ${hz}Z" fill="${mix(lontano, c3, .6)}"/>
+      <rect y="${hz}" width="${W}" height="${H - hz}" fill="url(#${id}m)"/>`;
+    const fonte = forza > .05 ? [sx, caldo, forza] : L && L.alt > 0 ? [x(L.ora), '#e8ecff', L.luce * .7 * (1 - nubi)] : null;
+    s += '<g class="onde">';
+    if (fonte) for (let i = 0; i < 17; i++) { const p = i / 17, w = (14 + p * 62 + STELLE[i][0] * 26) * u; s += `<rect x="${fonte[0] - w / 2 + (STELLE[i][1] - .5) * 26 * p}" y="${hz + 3 + p * p * (H - hz) * .62 + i * 2}" width="${w}" height="${1.4 + p * 2.6}" rx="2" fill="${fonte[1]}" opacity="${(fonte[2] * (.85 - p * .55)).toFixed(2)}"/>`; }
+    for (let i = 20; i < 44; i++) { const p = STELLE[i][1]; s += `<rect x="${STELLE[i][0] * W}" y="${hz + 6 + p * (H - hz) * .5}" width="${(12 + p * 46) * u}" height="1.4" rx="1" fill="#fff" opacity="${.05 + .1 * STELLE[i][2]}"/>`; }
+    s += '</g>';
+    // faraglioni
+    const lato = sx > W * .6 ? 1 : -1, fx = W * .7;
+    s += `<g transform="translate(${fx} ${hz + 26 * u}) scale(${u})"><path d="M-30 0L-24 -46Q-19 -66 -8 -70Q4 -72 9 -54L17 -30L22 0Z" fill="${lontano}"/><path d="${lato > 0 ? 'M22 0L17 -30L9 -54Q4 -72 -4 -70L2 -40L-2 0Z' : 'M-30 0L-24 -46Q-19 -66 -12 -69L-13 -36L-8 0Z'}" fill="${mix(lontano, c3, .35)}"/><path d="M34 3L38 -22Q44 -36 52 -30L58 -12L62 3Z" fill="${lontano}"/><ellipse cx="6" cy="3" rx="64" ry="3" fill="${mix(mare, '#ffffff', .25)}" opacity=".5"/></g>`;
+    // scogliera con torre costiera e pino
+    const g = H * (o.costa || .74), T = `url(#${id}t)`;
+    s += `<g fill="${mix(vicino, lontano, .35)}" transform="translate(${W * .17} ${g + 2 * u}) scale(${u})"><path d="M-25 8L-19 -58H19L25 8Z"/><path d="M-23 -58V-70H-15V-64H-8V-70H0V-64H7V-70H15V-64H23V-58Z"/><path d="${lato > 0 ? 'M25 8L19 -58H8L10 8Z' : 'M-25 8L-19 -58H-9L-12 8Z'}" fill="${mix(lontano, c3, .3)}"/><rect x="-4" y="-40" width="7" height="12" fill="${vicino}"/></g>
+      <path d="M0 ${g}Q${W * .16} ${g - 12 * u} ${W * .3} ${g + 8 * u}T${W * .56} ${g + 44 * u}T${W} ${g + 26 * u}V${H}H0Z" fill="${T}"/>`;
+    if (!o.senzaPino) s += `<g transform="translate(${W * .9} ${g + 44 * u}) scale(${u})" fill="${vicino}"><path d="M-5 0Q-1 -54 -16 -100L-9 -104Q-4 -84 2 -76Q6 -92 18 -108L24 -104Q8 -78 7 0Z"/><path d="M-66 -104Q-62 -128 -34 -130Q-22 -150 4 -146Q34 -152 44 -132Q68 -128 72 -106Q40 -96 4 -102Q-34 -94 -66 -104Z"/><path d="M-60 -108Q-54 -124 -32 -127Q-20 -145 4 -142Q30 -147 42 -130Q20 -136 4 -130Q-34 -126 -60 -108Z" fill="${mix(vicino, c2, .3)}"/></g>`;
+    return s;
+  }
+
+  const SOLE = '#ffd24a';
+  // Retro della macchina, schema semplificato. acceso: elenco di comandi da evidenziare; schermo: righe da mostrare.
+  function macchina(acceso, schermo = []) {
+    const on = k => acceso.includes(k), B = k => on(k) ? SOLE : 'var(--tasto)', T = k => on(k) ? '#10202e' : 'var(--scritta)';
+    const anello = (k, x, y, r) => on(k) ? `<circle class="anello" cx="${x}" cy="${y}" r="${r + 5}" fill="none" stroke="${SOLE}" stroke-width="3"/>` : '';
+    const tasto = (k, x, y, t, r = 13) => `${anello(k, x, y, r)}<circle cx="${x}" cy="${y}" r="${r}" fill="${B(k)}"/><text x="${x}" y="${y + 4}" text-anchor="middle" font-size="${t.length > 3 ? 8.5 : 11}" font-weight="700" fill="${T(k)}">${t}</text>`;
+    const croce = (k, x, y, t) => `${anello(k, x, y, 14)}<rect x="${x - 15}" y="${y - 12}" width="30" height="24" rx="8" fill="${B(k)}"/><text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${T(k)}">${t}</text>`;
+    return `<svg viewBox="0 0 360 262" role="img" aria-label="Schema del retro della macchina con il comando da usare evidenziato">
+      <path d="M8 84Q8 62 30 62H92L108 28Q112 20 122 20H168Q178 20 182 28L198 62H330Q352 62 352 84V232Q352 254 330 254H30Q8 254 8 232Z" fill="var(--corpo)"/>
+      <rect x="112" y="32" width="66" height="32" rx="7" fill="var(--schermo)"/>
+      ${anello('ghieraM', 236, 47, 22)}<rect x="212" y="38" width="48" height="26" rx="5" fill="${B('ghieraM')}"/><text x="236" y="57" text-anchor="middle" font-size="17" font-weight="800" fill="${T('ghieraM')}">M</text>
+      ${anello('rotella', 296, 50, 20)}<rect x="274" y="42" width="44" height="22" rx="5" fill="${B('rotella')}"/><path d="M281 44V62M288 44V62M296 44V62M304 44V62M311 44V62" stroke="${T('rotella')}" stroke-width="2"/>
+      ${anello('scatto', 336, 46, 13)}<rect x="323" y="40" width="26" height="22" rx="9" fill="${B('scatto')}"/>
+      <rect x="24" y="84" width="196" height="146" rx="8" fill="var(--schermo)"/>
+      ${schermo.map((r, i) => `<text x="122" y="${schermo.length > 1 ? 140 + i * 34 : 168}" text-anchor="middle" font-size="${i ? 15 : r.length > 9 ? 21 : 36}" font-weight="${i ? 500 : 800}" fill="${i ? '#b9c6d4' : '#fff'}">${r}</text>`).join('')}
+      ${tasto('live', 240, 88, 'LV', 11)}${tasto('stella', 304, 86, '*', 10)}${tasto('punto', 332, 86, '+', 11)}
+      ${tasto('av', 244, 118, 'Av±')}${tasto('q', 288, 114, 'Q', 11)}${tasto('disp', 330, 116, 'DISP')}
+      ${croce('su', 288, 148, 'ISO')}${croce('giu', 288, 204, 'WB')}${croce('sin', 255, 176, 'timer'.slice(0, 0) + '◷')}${croce('des', 321, 176, 'AF')}
+      ${anello('set', 288, 176, 13)}<circle cx="288" cy="176" r="14" fill="${B('set')}"/><text x="288" y="180" text-anchor="middle" font-size="10" font-weight="800" fill="${T('set')}">SET</text>
+      ${tasto('play', 246, 232, '▶', 12)}${tasto('menu', 330, 232, 'MENU')}</svg>`;
+  }
+
+  // Obiettivo di lato con le due levette. o: {af:bool, is:null|bool, acceso:[...]}
+  function lente(o) {
+    const on = k => o.acceso.includes(k), c = k => on(k) ? SOLE : 'var(--tasto)', tc = k => on(k) ? '#10202e' : 'var(--scritta)';
+    const leva = (k, y, a, b, prima) => `${on(k) ? `<rect class="anello" x="67" y="${y - 7}" width="106" height="42" rx="12" fill="none" stroke="${SOLE}" stroke-width="3"/>` : ''}<rect x="72" y="${y}" width="96" height="28" rx="8" fill="var(--schermo)"/><rect x="${prima ? 74 : 121}" y="${y + 2}" width="45" height="24" rx="6" fill="${c(k)}"/><text x="96" y="${y + 19}" text-anchor="middle" font-size="13" font-weight="800" fill="${prima ? tc(k) : '#8fa0b2'}">${a}</text><text x="144" y="${y + 19}" text-anchor="middle" font-size="13" font-weight="800" fill="${prima ? '#8fa0b2' : tc(k)}">${b}</text>`;
+    const righe = (x, n, k) => Array.from({ length: n }, (_, i) => `<path d="M${x + i * 7} 40V200" stroke="${on(k) ? '#10202e' : 'var(--corpo)'}" stroke-width="2.5"/>`).join('');
+    return `<svg viewBox="0 0 360 240" role="img" aria-label="Schema dell'obiettivo visto di lato"><rect x="10" y="66" width="30" height="108" rx="4" fill="#8b97a4"/><path d="M36 44H190V196H36Z" fill="var(--corpo)"/>
+      <rect x="190" y="34" width="66" height="172" rx="6" fill="${c('zoom')}"/>${righe(200, 7, 'zoom')}<rect x="256" y="42" width="24" height="156" fill="var(--corpo)"/>
+      <rect x="280" y="32" width="44" height="176" rx="6" fill="${c('ghiera')}"/>${righe(288, 5, 'ghiera')}<rect x="324" y="40" width="16" height="160" rx="5" fill="var(--corpo)"/>
+      <text x="120" y="66" text-anchor="middle" font-size="12" fill="var(--scritta)">Messa a fuoco</text>${leva('af', 78, 'AF', 'MF', o.af)}
+      ${o.is === null ? '' : `<text x="120" y="135" text-anchor="middle" font-size="12" fill="var(--scritta)">Stabilizzatore</text>${leva('is', 148, 'ON', 'OFF', o.is)}`}
+      <text x="223" y="226" text-anchor="middle" font-size="13" fill="var(--soft)">zoom</text><text x="302" y="226" text-anchor="middle" font-size="13" fill="var(--soft)">fuoco</text></svg>`;
+  }
+
+  // Riga dei dati nel mirino, con la tacca dell'esposizione (d in stop).
+  function mirino(t, f, iso, d, acceso = '') {
+    const X0 = 178, P = 26, k = Math.max(-2.25, Math.min(2.25, d)), fuori = Math.abs(d) > 2.1, c = a => a === acceso ? SOLE : '#7ff0c0';
+    let s = `<svg viewBox="0 0 360 86" role="img" aria-label="Dati nel mirino: tempo ${t.replace('"', ' secondi ')}, diaframma ${f}, ISO ${iso}"><rect width="360" height="86" rx="14" fill="#06100f"/><g font-weight="700" font-size="23" text-anchor="middle"><text x="40" y="50" fill="${c('t')}">${t}</text><text x="93" y="50" fill="${c('f')}">${f}</text><text x="318" y="50" fill="${c('i')}" font-size="20">${iso}</text></g><g font-size="12" fill="#93a8a2" text-anchor="middle"><text x="40" y="72">tempo</text><text x="93" y="72">diafr.</text><text x="318" y="72">ISO</text></g><g fill="#7ff0c0">`;
+    for (let i = -6; i <= 6; i++) s += `<rect x="${X0 + 26 + i * P / 3 - 1}" y="${i % 3 ? 34 : 29}" width="2" height="${i % 3 ? 7 : 12}"/>`;
+    s += `</g><g font-size="12" font-weight="700" fill="#7ff0c0" text-anchor="middle">${[-2, -1, 0, 1, 2].map(i => `<text x="${X0 + 26 + i * P}" y="24">${i === 0 ? '0' : i > 0 ? '+' + i : '−' + -i}</text>`).join('')}</g>`;
+    const xx = X0 + 26 + k * P, col = acceso === 'd' ? SOLE : '#7ff0c0';
+    return s + (fuori ? `<path d="${d > 0 ? `M${xx - 2} 45l9 7l-9 7z` : `M${xx + 2} 45l-9 7l9 7z`}" fill="${col}"/>` : `<rect x="${xx - 2.5}" y="45" width="5" height="14" rx="1.5" fill="${col}"/>`) + '</svg>';
+  }
+
+  // Lamelle del diaframma: foro proporzionale all'apertura.
+  function iride(N) {
+    const r = Math.max(5, 44 * 3.5 / N), p = a => [50 + r * Math.cos(a), 50 + r * Math.sin(a)], n = 6;
+    const v = Array.from({ length: n }, (_, i) => p(i * Math.PI * 2 / n + .3));
+    return `<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48" fill="var(--corpo)"/>${v.map((a, i) => { const g = i * Math.PI * 2 / n + .3 - 1.05; return `<path d="M${a[0]} ${a[1]}L${50 + 48 * Math.cos(g)} ${50 + 48 * Math.sin(g)}" stroke="var(--scritta)" stroke-opacity=".55" stroke-width="1.5"/>`; }).join('')}<path d="M${v.map(a => a.map(z => z.toFixed(1)).join(' ')).join('L')}Z" fill="${SOLE}"/></svg>`;
+  }
+
+  const ICONE = {
+    panorama: '<path d="M3 24L12 10l6 9 4-5 7 10z"/><circle cx="24" cy="8" r="3"/>',
+    sole: '<circle cx="16" cy="17" r="6"/><path d="M16 3v5M4 17h4M24 17h4M7.500 8.500l3.500 3.500M24.500 8.500L21 12M3 27h26"/>',
+    acqua: '<path d="M3 10q4-4 8 0t8 0 8 0M3 17q4-4 8 0t8 0 8 0M3 24q4-4 8 0t8 0 8 0"/>',
+    citta: '<path d="M4 27V14h7v13M11 27V6h9v21M20 27V11h8v16M14 11h3M14 16h3M23 16h2"/>',
+    stelle: '<path d="M13 4l2.500 6.500L22 13l-6.500 2.500L13 22l-2.500-6.500L4 13l6.500-2.500zM25 18l1.200 3 3 1.200-3 1.200L25 27l-1.200-3.600-3-1.200 3-1.200z"/>',
+    scatta: '<circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="5"/>', imposta: '<path d="M4 9h12M24 9h4M4 23h4M16 23h12"/><circle cx="20" cy="9" r="4"/><circle cx="12" cy="23" r="4"/>', impara: '<path d="M16 8Q10 4 3 6v19q7-2 13 2 6-4 13-2V6q-7-2-13 2zv19"/>'
+  };
+  const icona = k => `<svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round">${ICONE[k]}</svg>`;
+  return { tinte, paesaggio, macchina, lente, mirino, iride, icona };
+})();
+</script>
+<script>
+// Trasforma i valori calcolati in passaggi concreti sulla EOS 2000D (comandi presi dal manuale Canon).
+const Guida = (() => {
+  const D = Disegni, X = Motore;
+  // c: {E, lente, f, is, scena, cav, raw, alt, Z, wb, stile, aeb, fermo}
+  function passi(c) {
+    const { E, f } = c, t = X.canon(E.t), N = X.canonF(E.N), T = X.scrivi(E.t), stelle = c.scena === 'stelle', P = [];
+    const nome = X.LENTI[c.lente].nome;
+    P.push({
+      t: 'Prepara l\'obiettivo', v: f + ' mm', d: D.lente({ af: !stelle, is: c.haIS ? !c.fermo : null, acceso: ['zoom', 'af', ...(c.haIS ? ['is'] : [])] }),
+      a: [`Monta il ${nome} e togli il tappo.`, `Gira l'anello dello zoom fino a circa ${f}.`, stelle ? 'Sposta la levetta AF/MF su MF: di notte si mette a fuoco a mano.' : 'Sposta la levetta AF/MF su AF.',
+        ...(c.haIS ? [c.fermo ? 'Metti lo stabilizzatore su OFF: a macchina ferma non serve e può peggiorare la foto.' : 'Metti lo stabilizzatore su ON.'] : []), ...(c.fermo ? ['Fissa la macchina sul treppiede, o appoggiala su qualcosa di stabile.'] : [])],
+      n: c.cons.l === c.lente ? ['Perché questo obiettivo', c.cons.perche] : ['Hai scelto il ' + nome, `Va bene lo stesso. Per questa foto però io monterei il ${c.cons.nome}: trovi il motivo in Scatta, sotto "Quale obiettivo montare".`]
+    });
+    P.push({ t: 'Passa in manuale', v: 'M', d: D.macchina(['ghieraM'], ['M']), a: ['Accendi la macchina con la levetta su ON.', 'Gira la ghiera grande in alto finché la M è allineata alla lineetta bianca.'], n: ['Cosa cambia', 'Da ora decidi tu tempo, diaframma e ISO. La macchina non corregge niente da sola: restano come li lasci.'] });
+    P.push({ t: 'Imposta gli ISO', v: String(E.iso), d: D.macchina(['su', 'set'], ['ISO ' + E.iso]), a: ['Premi il tasto in alto della croce, con scritto ISO.', `Con i tasti sinistra e destra scegli ${E.iso}.`, 'Premi SET per confermare.'], n: ['Attento', 'Non lasciare AUTO: la macchina cambierebbe la luminosità di nascosto e la tacca non ti aiuterebbe più.'] });
+    P.push({
+      t: 'Imposta il tempo', v: T, d: D.macchina(['rotella'], [t, 'tempo']) + D.mirino(t, N, E.iso, 0, 't'), a: ['Tocca il pulsante di scatto a metà, così si accendono i numeri.', 'Gira la rotella vicino al pulsante di scatto, da sola, senza premere altro.', `Fermati quando leggi ${t}.`],
+      n: ['Come si legge', E.t < .29 ? `Nel mirino la macchina scrive solo ${t}, ma vuol dire ${T} di secondo. Le virgolette invece indicano i secondi: 2" sono due secondi interi.` : `Le virgolette indicano i secondi: ${t} vuol dire ${T}. Senza virgolette sarebbe una frazione: ${Math.round(E.t) || 2} da solo vuol dire 1/${Math.round(E.t) || 2}.`],
+      x: E.nd ? 'Con questa luce l\'acqua non diventerà setosa senza un filtro ND. Con il filtro montato, porta il tempo a circa 1".' : ''
+    });
+    P.push({ t: 'Imposta il diaframma', v: 'f/' + String(E.N).replace('.', ','), d: D.macchina(['av', 'rotella'], ['F' + N, 'diaframma']) + D.mirino(t, N, E.iso, 0, 'f'), a: ['Tieni premuto il tasto Av±, a destra dello schermo, con il pollice.', 'Senza lasciarlo, gira la stessa rotella di prima.', `Fermati quando leggi ${N}, poi lascia il tasto.`], n: ['Se cambia il tempo invece del diaframma', 'Hai lasciato Av± troppo presto. Rimetti il tempo a ' + t + ' e riprova tenendolo ben premuto.'] });
+    P.push({ t: 'Scegli il colore della luce', v: c.wb[0], d: D.macchina(['giu', 'set'], [c.wb[0], 'bilanciamento']), a: ['Premi il tasto in basso della croce, con scritto WB.', `Scegli "${c.wb[0]}" con le frecce.`, 'Premi SET.'], n: ['Perché', c.wb[1]] });
+    P.push({ t: 'Qualità e stile', v: c.raw ? 'RAW' : 'JPEG', d: D.macchina(['menu', 'set'], [c.raw ? 'RAW' : 'JPEG L', 'stile ' + c.stile]), a: ['Premi MENU e vai alla prima scheda rossa.', c.raw ? 'Apri "Qualità immagine" e scegli RAW, poi SET.' : 'Apri "Qualità immagine" e scegli la L con la curva liscia, poi SET.', `Nella seconda scheda rossa apri "Stile Foto", scegli ${c.stile} e premi SET.`], n: ['Una volta sola', 'La macchina se li ricorda: la prossima volta salta pure questo passo.'] });
+    if (c.fermo) P.push({ t: 'Non toccare la macchina', v: '2 secondi', d: D.macchina(['sin', 'set'], ['2 s', 'autoscatto']), a: ['Premi il tasto a sinistra della croce.', 'Scegli l\'orologio con il 2 e premi SET.', 'Quando scatterai, togli subito la mano.'], n: ['Perché', 'Anche solo premere il pulsante fa vibrare la macchina. In due secondi la vibrazione si spegne.'] });
+    if (stelle) P.push({
+      t: 'Metti a fuoco una stella', v: 'MF', d: D.macchina(['live', 'punto'], ['10x', 'ingrandisci']) + D.lente({ af: false, is: null, acceso: ['ghiera'] }), a: ['Premi il tasto LV: l\'immagine appare sullo schermo.', 'Con la croce sposta il riquadro su una stella luminosa o una luce lontana.', 'Premi due volte il tasto con la lente (+) per arrivare a 10x.', 'Gira piano l\'anello del fuoco finché la stella è un punto minuscolo.', 'Non toccare più l\'anello, nemmeno per lo zoom.'], n: ['Se non vedi stelle', 'Usa un lampione lontano: per l\'obiettivo è alla stessa distanza.']
+    });
+    else {
+      const lontano = c.Z.s > 40, sole = c.scena === 'sole';
+      P.push({
+        t: 'Metti a fuoco', v: lontano ? 'Lontano' : 'A ' + c.n1(c.Z.s) + (c.n1(c.Z.s) === '1' ? ' metro' : ' metri'), d: D.macchina(['punto', 'set', 'scatto'], ['+', 'punto centrale']) + D.lente({ af: false, is: null, acceso: ['af'] }),
+        a: ['Premi il tasto con il + in alto a destra, poi SET, finché si accende solo il punto al centro.', lontano ? 'Metti il punto centrale sul soggetto principale, o su un bordo netto all\'orizzonte.' : `Metti il punto centrale su un sasso o un muretto a circa ${c.n1(c.Z.s)} ${c.n1(c.Z.s) === '1' ? 'metro' : 'metri'} da te.`, 'Premi il pulsante di scatto a metà finché senti il bip.', 'Lascia il pulsante e sposta la levetta dell\'obiettivo su MF: il fuoco resta bloccato lì.', sole ? 'Premi LV e inquadra il panorama solo dallo schermo.' : 'Ora inquadra il panorama come vuoi.'],
+        n: ['Perché proprio lì', lontano ? `A ${f} mm il fuoco è delicato: conta solo il soggetto principale.` : `Con questi valori sarà nitido tutto, da ${c.n1(c.Z.vicino)} metri fino all'orizzonte. Se mettessi a fuoco l'orizzonte, perderesti nitidezza davanti.`],
+        x: sole ? 'Non guardare mai il sole nel mirino: fallo tenendolo ben fuori dall\'inquadratura.' : c.alt < -4 ? 'Con poca luce può non riuscirci: punta una luce lontana, oppure usa LV, ingrandisci con il tasto + e gira l\'anello del fuoco a mano.' : ''
+      });
+      P.push({
+        t: 'Controlla la tacca', v: 'Verso lo 0', d: D.mirino(t, N, E.iso, 0, 'd'), a: [sole ? 'Con LV acceso, inquadra dallo schermo e premi il pulsante di scatto a metà.' : 'Inquadra la scena e premi il pulsante di scatto a metà.', `Guarda la scala con lo 0 al centro, in basso ${sole ? 'sullo schermo' : 'nel mirino'}, e trova la tacca che si muove.`, 'A sinistra la foto verrà scura, a destra chiara.', 'Gira la rotella del tempo di uno scatto alla volta finché la tacca è vicina allo 0.'],
+        n: ['Quanto deve essere precisa', c.scena === 'sole' || (c.alt < 6 && c.alt > -4) ? 'Con questa luce lasciala circa una lineetta grande a sinistra, verso −1: così il cielo non diventa bianco.' : c.scena === 'citta' ? 'Di sera va bene anche tra −1 e 0: il cielo deve restare scuro.' : 'Entro una lineetta piccola dallo 0 va benissimo. Se la scena è quasi tutta cielo, inclina un po\' la macchina verso terra mentre controlli.'],
+        x: sole ? 'Tieni il sole inquadrato solo per pochi secondi, poi spegni LV: scalda il sensore.' : c.alt < -9 ? 'Al buio l\'esposimetro non è affidabile: se la tacca non si muove, lascia i valori della guida e giudica dallo scatto di prova.' : c.fermo ? '' : `A mano libera non scendere sotto ${X.scrivi(X.vicino(c.E.limite))}. Se la tacca chiede un tempo più lungo, alza gli ISO.`
+      });
+    }
+    if (c.aeb) P.push({ t: 'Tre scatti di sicurezza', v: '±2', d: D.macchina(['menu', 'rotella', 'set'], ['−2  0  +2', 'AEB']), a: ['Premi MENU e nella seconda scheda rossa apri "Comp.esp./AEB".', 'Gira la rotella finché le tre tacche sono su −2, 0 e +2, poi premi SET.', c.fermo ? 'Scatta: con l\'autoscatto li fa di seguito.' : 'Premi tre volte il pulsante, senza muoverti.', 'Alla fine torna nello stesso menu e rimettile insieme sullo 0.'], n: ['Facoltativo', 'Con il sole basso, cielo e terra hanno luci troppo diverse per una foto sola. Con tre scatti scegli il migliore o li unisci dopo.'] });
+    P.push({
+      t: 'Scatta e controlla', v: 'Clic', fine: true, d: D.macchina(['scatto', 'play', 'disp'], ['▁▃▆▇▅▂', 'istogramma']), a: ['Trattieni il respiro e premi il pulsante fino in fondo, con dolcezza.', 'Premi il tasto ▶ per rivedere la foto.', 'Premi DISP finché compare il grafico a montagna.', 'Se la montagna è schiacciata a sinistra la foto è scura, se è schiacciata a destra è bruciata.'],
+      n: ['Non ti convince?', 'Dimmelo qui sotto: ricalcolo i valori di un terzo di stop, e torni al passo del tempo.']
+    });
+    return P;
+  }
+
+  // Quale obiettivo montare. c: {scena, scopo: tutto|soggetto|lontano, alt, vis, cav, vicino}
+  function consiglia(c) {
+    const giu = c.alt < -4, foschia = c.vis != null && c.vis < 8000;
+    let l, f, perche, trucco, altri;
+    if (c.scena === 'stelle') {
+      l = 'a'; f = 10;
+      perche = 'Abbraccia la fetta di cielo più grande e permette pose fino a 20 secondi prima che le stelle diventino strisce.';
+      trucco = 'Tieni in basso un pezzo di terra, un albero o una torre: il cielo da solo non dà il senso della grandezza.';
+      altri = [['18-55', 'A 18 mm si apre un po\' di più, ma devi scattare in metà tempo e prendi meno cielo.'], ['75-300', 'Ingrandisce così tanto che le stelle si muovono in un attimo.']];
+    } else if (c.scopo === 'tutto') {
+      l = 'a'; f = c.vicino || c.scena === 'sole' || c.scena === 'acqua' ? 10 : 14;
+      perche = { sole: 'Fa entrare tutto il cielo colorato, e chiudendo a f/11 il sole diventa una stella a raggi.', acqua: 'Riempie il basso della foto con l\'acqua in movimento, che è la vera protagonista.', citta: 'Fa entrare tutta la città e il cielo, e il suo stabilizzatore aiuta con poca luce.' }[c.scena] || 'È il più largo che hai: prende cielo, terra e tutto quello che c\'è in mezzo, e tiene nitido da vicino a lontano.';
+      trucco = 'Tutto quello che è lontano diventa piccolo. Avvicinati a qualcosa, come uno scoglio, un muretto o dei fiori, e mettilo in basso: senza, la foto sembra vuota.';
+      altri = [['18-55', 'Taglierebbe i lati. Usalo se il panorama ti sembra vuoto e c\'è un punto che spicca.'], ['75-300', 'Vedresti solo un pezzetto della scena.']];
+    } else if (c.scopo === 'soggetto') {
+      l = 'b'; f = 35;
+      perche = 'Dà proporzioni vicine a quelle che vedi a occhio nudo: il soggetto ha il giusto peso e intorno resta il paesaggio.';
+      trucco = 'Non metterlo al centro: spostalo a un terzo della foto e lascia più spazio dalla parte verso cui guarda o cammina.';
+      altri = [['10-18', 'Il soggetto diventerebbe un puntino in mezzo al paesaggio.'], ['75-300', 'Lo ingrandisce, ma perdi il luogo in cui si trova.']];
+    } else {
+      const motivo = c.scena === 'sole' && c.alt > 3 ? 'Il 75-300 sarebbe più adatto a un dettaglio lontano, ma con il sole ancora alto può danneggiare occhi e sensore.' : foschia ? 'Il 75-300 ingrandirebbe anche la foschia: oggi si vede poco lontano e verrebbe tutto grigio.' : giu && !c.cav ? 'Il 75-300 a mano con questa luce verrebbe mosso. Con un treppiede torna la scelta giusta.' : '';
+      if (motivo) {
+        l = 'b'; f = 55; perche = motivo + ' Usa il 18-55 al massimo dello zoom.';
+        trucco = 'Se puoi, avvicinati a piedi. In più puoi ritagliare la foto dopo: i 24 megapixel te lo permettono.';
+        altri = [['75-300', 'Da riprovare quando la condizione qui sopra cambia.'], ['10-18', 'Il dettaglio sparirebbe.']];
+      } else {
+        l = 'c'; f = 135;
+        perche = 'Avvicina ciò che è lontano e schiaccia i piani: colline, case e mare sembrano uno dietro l\'altro, a strati.' + (c.scena === 'sole' ? ' Il sole basso appare anche molto più grande.' : '');
+        trucco = 'Cerca linee che si ripetono, come colline o tetti. Ogni piccolo tremolio si vede: appoggiati a qualcosa e controlla la nitidezza ingrandendo la foto.';
+        altri = [['18-55', 'A 55 mm arrivi a metà strada. Usalo se c\'è vento e non hai un appoggio.'], ['10-18', 'Il dettaglio sparirebbe.']];
+      }
+    }
+    return { l, f, perche, trucco, altri, nome: X.LENTI[l].nome };
+  }
+  return { passi, consiglia };
+})();
+</script>
+<script>
+{
+  const $ = i => document.getElementById(i), X = Motore, D = Disegni, CHIAVE = 'luce2000d';
+  const LUOGHI = [['Taranto', 40.47, 17.23], ['Bari', 41.12, 16.87], ['Matera', 40.67, 16.6], ['Gravina in Puglia', 40.82, 16.42], ['Polignano a Mare', 41, 17.22], ['Ostuni', 40.73, 17.58], ['Alberobello', 40.78, 17.24], ['Martina Franca', 40.7, 17.34], ['Lecce', 40.35, 18.17], ['Otranto', 40.15, 18.49], ['Santa Maria di Leuca', 39.8, 18.36], ['Gallipoli', 40.06, 17.99], ['Vieste', 41.88, 16.18], ['Napoli', 40.85, 14.27], ['Roma', 41.9, 12.5], ['Firenze', 43.77, 11.26], ['Milano', 45.46, 9.19]];
+  const SCENE = [['panorama', 'Panorama'], ['sole', 'Sole nella foto'], ['acqua', 'Acqua setosa'], ['citta', 'Città di sera'], ['stelle', 'Stelle']];
+  const NUBI = [['auto', 'Dal meteo'], ['0', 'Sereno'], ['0.55', 'Velato'], ['0.85', 'Coperto'], ['1.1', 'Molto scuro']];
+  const OPZ = [['cav', 'Treppiede'], ['raw', 'Scatto in RAW'], ['vicino', 'Primo piano vicino'], ['is18', '18-55 con sigla IS'], ['is75', '75-300 con sigla IS']];
+
+  let st = { nome: 'Taranto', lat: 40.47, lon: 17.23, lente: 'a', f: { a: 10, b: 18, c: 100 }, scena: 'panorama', scopo: 'tutto', nubi: 'auto', cav: false, raw: true, vicino: false, is18: false, is75: false, meteo: null };
+  try { st = { ...st, ...JSON.parse(localStorage.getItem(CHIAVE) || '{}') }; } catch (e) {}
+  const salva = () => { try { localStorage.setItem(CHIAVE, JSON.stringify(st)); } catch (e) {} };
+
+  let scelto = null, passo = 0, vista = 'scatta', PASSI = [], ultimo = '', corr = 0, foto = null, msgMeteo = '';   // scelto = null: segue l'orologio
+  const istante = () => scelto ?? Date.now();
+  const hm = t => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  const mezzanotte = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const n1 = x => (x < 10 ? x.toFixed(1) : String(Math.round(x))).replace('.', ',').replace(',0', '');
+  const VENTI = ['nord', 'nord-est', 'est', 'sud-est', 'sud', 'sud-ovest', 'ovest', 'nord-ovest'];
+  const verso = a => VENTI[Math.round(((a % 360) + 360) % 360 / 45) % 8];
+
+  // Previsione per l'ora scelta, solo se riguarda questo luogo ed è vicina nel tempo.
+  function previsione(t) {
+    const m = st.meteo;
+    if (!m || Math.abs(m.lat - st.lat) + Math.abs(m.lon - st.lon) > .2) return null;
+    let k = -1, d = 3600001;
+    m.time.forEach((s, i) => { const x = Math.abs(s * 1000 - t); if (x < d) { d = x; k = i; } });
+    if (k < 0 || m.basse[k] == null) return null;
+    return { nubi: Math.max(m.basse[k], .85 * m.medie[k], .35 * m.alte[k]) / 100, tot: m.tot[k], vis: m.vis[k], raffica: m.raffica[k], pioggia: m.pioggia[k], presa: m.presa };
+  }
+
+  function bottoni(id, voci, attivo, su) {
+    const b = $(id);
+    if (b.children.length !== voci.length) b.replaceChildren(...voci.map(([k]) => { const x = document.createElement('button'); x.dataset.k = k; return x; }));
+    voci.forEach(([k, n, ic], i) => { const x = b.children[i]; if (x.dataset.n !== n) { x.dataset.n = n; x.textContent = n; if (ic) x.insertAdjacentHTML('afterbegin', D.icona(ic)); } x.setAttribute('aria-pressed', attivo(k)); x.onclick = () => su(k); });
+  }
+  const para = (box, testi, cls) => box.replaceChildren(...testi.map(t => { const p = document.createElement('p'); p.textContent = t; if (cls) p.className = cls; return p; }));
+
+  const larghezza = () => { const r = $('eroe').getBoundingClientRect(); return [Math.round(r.width) || innerWidth, Math.round(r.height) || 700]; };
+  let percorso = [], chiaveP = '';
+  function cielo(t, S, nub) {
+    if (vista !== 'scatta') return;
+    const [W, H] = larghezza(), k = mezzanotte(t) + '|' + st.lat + '|' + st.lon, svg = $('cielo');
+    if (k !== chiaveP) { chiaveP = k; percorso = Array.from({ length: 97 }, (_, i) => X.sole(mezzanotte(t) + i * 900000, st.lat, st.lon)).sort((a, b) => a.ora - b.ora); }
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.innerHTML = D.paesaggio({ W, H, id: 'e', sole: S, luna: X.luna(t, st.lat, st.lon), nubi: nub, percorso, orizzonte: .54, costa: .665 });
+  }
+  function nomeFase(S, mattina) {
+    const a = S.alt;
+    return a > 25 ? 'Luce alta e dura' : a > 6 ? 'Luce di giorno' : a > -.8 ? 'Luce dorata' : a > -4 ? (mattina ? 'Sta per sorgere il sole' : 'Appena dopo il tramonto') : a > -6.5 ? 'Ora blu' : a > -12 ? 'Crepuscolo' : a > -18 ? 'Quasi notte' : 'Notte piena';
+  }
+
+  function disegna() {
+    const t = istante(), S = X.sole(t, st.lat, st.lon), m0 = mezzanotte(t), p = previsione(t), L = X.LENTI[st.lente], f = st.f[st.lente];
+    document.documentElement.classList.toggle('notte', S.alt < -4);
+    $('luogo').textContent = st.nome;
+    $('orologio').textContent = hm(t);
+    $('fase').textContent = nomeFase(S, S.ora < 0) + (m0 === mezzanotte(Date.now()) ? '' : ', ' + new Date(t).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' }));
+    const dt = new Date(t);
+    $('minuti').value = dt.getHours() * 60 + dt.getMinutes();
+    $('minuti').setAttribute('aria-valuetext', hm(t));
+    $('giorno').value = [dt.getFullYear(), String(dt.getMonth() + 1).padStart(2, '0'), String(dt.getDate()).padStart(2, '0')].join('-');
+
+    // Fasi della luce
+    const q = a => X.passaggi(m0, st.lat, st.lon, a), alba = q(-.83), oro = q(6), blu1 = q(-4), blu2 = q(-6), notte = q(-18);
+    const fasi = [['Ora blu', blu2.sale, blu1.sale], ['Alba', alba.sale], ['Luce dorata', alba.sale, oro.sale], ['Luce dorata', oro.scende, alba.scende], ['Tramonto', alba.scende], ['Ora blu', blu1.scende, blu2.scende]].filter(x => x[1] && (x.length < 3 || x[2]));
+    bottoni('fasi', [['ora', 'Adesso'], ...fasi.map((x, i) => [String(i), x[0] + ' ' + hm(x[1]) + (x[2] ? '-' + hm(x[2]) : '')])], k => k === 'ora' && scelto === null, k => {
+      if (k === 'ora') vai(null); else { const x = fasi[+k]; vai(x[2] ? (x[1] + x[2]) / 2 : x[1]); }
+    });
+
+    // Luce disponibile
+    const nub = st.nubi === 'auto' ? (p ? p.nubi : 0) : +st.nubi;
+    cielo(t, S, nub);
+    const usaFoto = foto && Math.abs(t - foto.quando) < 20 * 60000;
+    const ev = (usaFoto ? foto.ev : X.evCielo(S.alt, nub)) + corr / 3;
+    const is = st.lente === 'a' || (st.lente === 'b' ? st.is18 : st.is75);
+    const haIS = is;
+    const E = X.esponi({ ev, lente: st.lente, f, scena: st.scena, cav: st.cav, is, vicino: st.vicino });
+    $('vN').textContent = 'f/' + String(E.N).replace('.', ',');
+    $('vT').textContent = X.scrivi(E.t);
+    $('vI').textContent = E.iso;
+    $('fonte').textContent = (st.scena === 'stelle' ? 'Valori fissi per il cielo stellato, da rifinire con uno scatto di prova.'
+      : usaFoto ? 'Misurati con la foto delle ' + hm(foto.quando) + '.'
+      : 'Stima da posizione del sole' + (st.nubi !== 'auto' ? ' e cielo scelto da te' : p ? ' e meteo' : ', cielo considerato sereno (meteo non disponibile)') + '. Può sbagliare di circa uno stop: fai uno scatto di prova.')
+      + (corr && st.scena !== 'stelle' ? ' Correzione tua: ' + (corr > 0 ? 'più scura' : 'più chiara') + ' di ' + Math.abs(corr) + '/3 di stop.' : '');
+
+    // Avvisi
+    const av = []; let consiglio = '';
+    if (st.scena === 'sole' && S.alt > -1) av.push('Non guardare il sole nel mirino: rischi danni agli occhi. Inquadra con lo schermo (Live View) e solo per pochi secondi' + (st.lente === 'c' ? '. Con il 75-300 evita del tutto il sole se non è già basso e velato: può danneggiare anche il sensore.' : '.'));
+    if (st.scena === 'sole' && S.alt <= -1) av.push('A quest\'ora il sole è sotto l\'orizzonte: per questo cielo usa "Panorama".');
+    if (E.nd) av.push('C\'è troppa luce per avere l\'acqua setosa: a f/16 il tempo più lungo è ' + X.scrivi(E.t) + '. Ti serve un filtro ND da almeno ' + E.nd + ' stop (ND' + 2 ** E.nd + ') e un tempo di circa 1 secondo, oppure torna dopo il tramonto.');
+    if (E.mosso) av.push(st.scena === 'stelle' || st.scena === 'acqua' ? 'Per questa foto serve un treppiede o un appoggio stabile.' : 'A mano libera verrebbe mossa: usa un treppiede, o appoggia la macchina e scatta con l\'autoscatto.');
+    if (E.buio) av.push('È troppo buio anche per 30 secondi: la foto verrà scura. Prova "Stelle".');
+    if (st.scena === 'stelle' && S.alt > -15) av.push('Il cielo non è ancora abbastanza buio per le stelle' + (notte.scende ? ': aspetta dopo le ' + hm(notte.scende) + '.' : '.'));
+    if (st.scena === 'stelle' && st.lente === 'c') av.push('Per le stelle monta il 10-18 o il 18-55: con il 75-300 diventano strisce in pochi istanti.');
+    const Lu = X.luna(t, st.lat, st.lon);
+    if (st.scena === 'stelle' && Lu.alt > 0 && Lu.luce > .4) av.push('La luna è illuminata al ' + Math.round(Lu.luce * 100) + '% e schiarisce il cielo: si vedranno meno stelle. Prova a darle le spalle.');
+    if (st.scena === 'panorama' && S.alt > 0 && S.alt < 25) consiglio = 'Per avere rilievo e colori pieni, dai un fianco al sole: è a ' + verso(S.az) + ', quindi guarda verso ' + verso(S.az + 90) + ' o ' + verso(S.az - 90) + '.';
+    if (p && p.pioggia >= 50) av.push('Pioggia probabile al ' + p.pioggia + '%: la 2000D non è protetta dall\'acqua.');
+    if (p && p.raffica >= 35 && (st.cav || st.lente === 'c')) av.push('Raffiche fino a ' + Math.round(p.raffica) + ' km/h: tieni basso il treppiede e controlla che le foto non siano mosse.');
+    if (p && p.vis != null && p.vis < 8000) av.push('Visibilità di circa ' + n1(p.vis / 1000) + ' km: gli sfondi lontani saranno sbiaditi.');
+    para($('avvisi'), av, 'avviso');
+    if (consiglio) { const p = document.createElement('p'); p.className = 'nota'; p.textContent = consiglio; $('avvisi').append(p); }
+
+    // Scelte
+    const scegli = (k, v) => { st[k] = v; salva(); disegna(); };
+    bottoni('scene', SCENE.map(([k, n]) => [k, n, k]), k => k === st.scena, k => scegli('scena', k));
+    bottoni('lenti', Object.entries(X.LENTI).map(([k, l]) => [k, l.nome + ' mm']), k => k === st.lente, k => scegli('lente', k));
+    bottoni('opzioni', OPZ, k => !!st[k], k => scegli(k, !st[k]));
+    bottoni('nubi', NUBI, k => k === st.nubi, k => scegli('nubi', k));
+    const F = $('focale'); F.min = L.min; F.max = L.max; F.value = f; $('vF').textContent = f + ' mm';
+
+    // Perché questi valori
+    const Z = X.fuoco(f, E.N), fermo = st.cav || E.t >= .5, stelle = st.scena === 'stelle', lim = X.scrivi(X.vicino(E.limite));
+    const perche = [
+      ['f/' + String(E.N).replace('.', ','), stelle ? 'Il foro più grande che questo obiettivo permette, per raccogliere tutta la luce delle stelle.' : E.nd || E.N >= 16 ? 'Un foro molto piccolo, per far durare di più lo scatto e ammorbidire l\'acqua.' : E.N >= 11 ? (st.scena === 'sole' ? 'Un foro piccolo: il sole diventa una stella a raggi e il paesaggio resta nitido.' : 'Un foro piccolo, per avere nitido anche ciò che hai vicino.') : E.N >= 8 ? 'Un foro medio-piccolo: rende nitido il panorama ed è dove questi obiettivi lavorano bene.' : 'Più aperto del solito, perché la luce è poca.'],
+      [X.scrivi(E.t), stelle ? 'Il massimo prima che le stelle diventino strisce, dato che la Terra gira.' : fermo ? 'La macchina è ferma, quindi il tempo può essere lungo quanto serve.' : 'È il tempo che fa entrare la luce giusta. A mano, a ' + f + ' mm, ti serve almeno ' + lim + ' per non avere la foto mossa.'],
+      ['ISO ' + E.iso, E.iso === 100 ? 'Il valore più pulito, senza grana.' : E.iso <= 400 ? 'Un piccolo aiuto alla luce, con grana quasi invisibile.' : 'La luce è poca e serve amplificarla. Vedrai un po\' di grana, meglio di una foto mossa.']];
+    $('perche').innerHTML = perche.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('');
+
+    // Guida (la 2000D non permette di scegliere i Kelvin, solo le preimpostazioni)
+    const wb = stelle ? ['Fluorescente', 'Toglie il giallo delle luci lontane e lascia il cielo blu scuro. In RAW lo rifinisci dopo.'] : st.scena === 'citta' && S.alt < -4 ? ['Auto', 'Di sera ci sono lampioni di colori diversi: lascia fare alla macchina.'] : S.alt < -1 ? ['Luce diurna', 'Lascia al cielo il suo blu. In automatico la macchina proverebbe a toglierlo.'] : S.alt < 6 ? ['Nuvoloso', 'Scalda i toni e fa risaltare l\'oro della luce bassa. In automatico si spegnerebbe.'] : nub > .7 ? ['Nuvoloso', 'Con il cielo coperto la luce è fredda: questa impostazione la riscalda un po\'.'] : ['Luce diurna', 'È fatto per il sole pieno e dà gli stessi colori in tutti gli scatti.'];
+    const cons = Guida.consiglia({ scena: st.scena, scopo: st.scopo, alt: S.alt, vis: p ? p.vis : null, cav: st.cav, vicino: st.vicino });
+    obiettivo(cons, S, nub, scegli); $('conlente').textContent = 'Con il ' + L.nome + ' a ' + f + ' mm' + (cons.l === st.lente ? '' : '. Ti consiglio il ' + cons.nome);
+    PASSI = Guida.passi({ E, cons, f, lente: st.lente, haIS, scena: st.scena, raw: st.raw, alt: S.alt, Z, wb, n1, fermo, stile: st.raw || S.alt < -4 ? 'Standard' : 'Paesaggio', aeb: st.scena === 'sole' || (st.scena === 'panorama' && S.alt < 6 && S.alt > -4) });
+    guida();
+
+    $('azzera').hidden = !corr;
+    $('togli').hidden = !foto;
+    if (foto) $('msgfoto').textContent = usaFoto ? 'Foto letta: ' + X.scrivi(X.vicino(foto.t)) + ', f/' + foto.N.toFixed(1).replace('.', ',') + ', ISO ' + foto.iso + '. I valori in alto partono da questa misura per 20 minuti.' : 'La misura delle ' + hm(foto.quando) + ' non vale per l\'ora mostrata: uso la stima. Rifai la foto se serve.';
+    $('meteo').textContent = p ? 'Per le ' + hm(t) + ': nuvole ' + p.tot + '%, raffiche ' + Math.round(p.raffica) + ' km/h, pioggia ' + p.pioggia + '%. Scaricato ' + new Date(p.presa).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : msgMeteo || 'Nessuna previsione per questo luogo e quest\'ora. Scegli il cielo qui sopra.';
+  }
+
+  // Stesso disegno, tagliato quanto taglia ogni focale.
+  let chiaveV = '';
+  function obiettivo(c, S, nub, scegli) {
+    const V = [['tutto', 'Tutto il panorama', 540], ['soggetto', 'Un soggetto nel paesaggio', 165], ['lontano', 'Un dettaglio lontano', 46]], k = [Math.round(S.alt), Math.round(S.ora / 4), nub.toFixed(1)].join();
+    $('domanda').hidden = st.scena === 'stelle';
+    if (!$('viste').children.length) $('viste').innerHTML = V.map(([q, n]) => `<button data-k="${q}"><svg aria-hidden="true"></svg><span>${n}</span></button>`).join('');
+    if (k !== chiaveV && vista === 'scatta') {
+      chiaveV = k;
+      V.forEach(([, , w], i) => { const s = $('viste').children[i].firstChild, h = Math.min(w, 400), cx = i ? 381 : 270, cy = i === 2 ? 207 : i ? 215 : 200; s.setAttribute('viewBox', `${cx - h / 2} ${cy - h / 2} ${h} ${h}`); s.innerHTML = D.paesaggio({ W: 540, H: 400, id: 'v' + i, sole: S, nubi: nub, orizzonte: .56, costa: .8 }); });
+    }
+    [...$('viste').children].forEach(b => { b.setAttribute('aria-pressed', b.dataset.k === st.scopo); b.onclick = () => scegli('scopo', b.dataset.k); });
+    const gia = st.lente === c.l && Math.abs(st.f[c.l] - c.f) <= 2;
+    $('cons').innerHTML = `<div class="soft">Monta il</div><div class="grande">${c.nome} a ${c.f} mm</div><p>${c.perche}</p><h3>Come comporre</h3><p>${c.trucco}</p><h3>Perché non gli altri</h3>${c.altri.map(([a, b]) => `<p><strong>${a}:</strong> ${b}</p>`).join('')}<button class="${gia ? '' : 'forte'}" ${gia ? 'disabled' : ''}>${gia ? 'I valori sono già per questo' : 'Usa questo e ricalcola'}</button>`;
+    $('cons').lastChild.onclick = () => { st.f[c.l] = c.f; scegli('lente', c.l); };
+  }
+
+  function guida() {
+    passo = Math.min(passo, PASSI.length - 1);
+    const p = PASSI[passo];
+    $('conta').textContent = 'Passo ' + (passo + 1) + ' di ' + PASSI.length;
+    $('barra').innerHTML = PASSI.map((_, i) => `<i class="${i <= passo ? 'ok' : ''}"></i>`).join('');
+    const h = `<h2>${p.t}</h2><p class="valore">${p.v}</p><div class="fig">${p.d}</div><ol>${p.a.map(a => `<li><span>${a}</span></li>`).join('')}</ol><div class="nota"><b>${p.n[0]}</b>${p.n[1]}</div>${p.x ? `<div class="avviso" style="margin-bottom:12px">${p.x}</div>` : ''}${passo === 0 ? '<p class="soft">I disegni sono schemi semplificati: sulla macchina cerca il simbolo, la posizione può essere un po\' diversa.</p>' : ''}`;
+    if (h !== ultimo) { ultimo = h; $('passo').innerHTML = h; }
+    $('ritocco').hidden = !p.fine;
+    $('indietro').disabled = !passo; $('indietro').style.opacity = passo ? 1 : .4;
+    $('avanti').textContent = p.fine ? 'Finito' : 'Fatto, avanti';
+  }
+  const gira = n => { passo = n; guida(); scrollTo(0, 0); };
+  function mostra(v) {
+    vista = v;
+    for (const k of ['scatta', 'imposta', 'impara']) $('v-' + k).hidden = k !== v;
+    [...$('tab').children].forEach(b => b.dataset.k === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+    scrollTo(0, 0); disegna(); if (v === 'impara') palestra();
+  }
+  $('tab').innerHTML = [['scatta', 'Scatta'], ['imposta', 'Imposta'], ['impara', 'Impara']].map(([k, n]) => `<button data-k="${k}">${D.icona(k)}${n}</button>`).join('');
+  [...$('tab').children].forEach(b => b.onclick = () => mostra(b.dataset.k));
+  $('via').onclick = () => { passo = 0; mostra('imposta'); };
+  $('indietro').onclick = () => { if (passo) gira(passo - 1); };
+  $('avanti').onclick = () => { if (passo < PASSI.length - 1) gira(passo + 1); else { passo = 0; mostra('scatta'); } };
+
+  // Palestra: scena all'ora blu, EV 7. La foto è giusta quando lo scarto è zero.
+  const FF = [3.5, 4, 4.5, 5, 5.6, 6.3, 7.1, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22], II = [100, 200, 400, 800, 1600, 3200, 6400], EVS = 7;
+  const via0 = () => ({ n: FF.indexOf(8), t: X.TEMPI.findIndex(x => Math.abs(x - 1 / 30) < 1e-9), i: 2 });
+  let sim = via0(), fatte = [false, false, false], disegnata = false;
+  const PROVE = [['Porta la tacca sullo 0, come preferisci', () => true], ['Acqua setosa: almeno 1 secondo, con la tacca sullo 0', t => t >= 1], ['A mano libera: 1/60 o più veloce, con la tacca sullo 0', t => t <= 1 / 59]];
+  function palestra() {
+    const N = FF[sim.n], t = X.TEMPI[sim.t], iso = II[sim.i], d = Math.log2(t / X.tempo(EVS, N, iso)), ok = Math.abs(d) < .4;
+    if (!disegnata) { $('scenasim').setAttribute('viewBox', '0 0 540 360'); $('scenasim').innerHTML = `<filter id="sf" x="-10%" width="120%"><feGaussianBlur stdDeviation="0 0"/></filter><g id="tutto">${D.paesaggio({ W: 540, H: 360, id: 's', sole: { alt: -3, ora: 62 }, nubi: .3, orizzonte: .6, costa: .8 })}</g>`; disegnata = true; }
+    $('scenasim').style.filter = `brightness(${Math.min(6, 2 ** (d * .62)).toFixed(3)})`;
+    const onde = $('scenasim').querySelector('.onde'); onde.style.filter = t >= .3 ? `blur(${Math.min(9, 2 + t * 2)}px)` : 'none';
+    $('scenasim').querySelector('feGaussianBlur').setAttribute('stdDeviation', t > 1 / 50 && t < .3 ? '3 1' : t >= .3 ? '0 0' : '0 0');
+    $('tutto').setAttribute('filter', t > 1 / 50 && t < .3 ? 'url(#sf)' : '');
+    $('grana').style.opacity = [0, .04, .12, .25, .42, .62, .85][sim.i];
+    $('tacca').innerHTML = D.mirino(X.canon(t), X.canonF(N), iso, d, 'd');
+    const m = t <= 1 / 50 ? 'Il tempo è abbastanza veloce per la mano.' : t < .3 ? 'A mano verrebbe mossa.' : 'L\'acqua si ammorbidisce, ma serve il treppiede.';
+    $('esito').textContent = (ok ? 'Luce giusta. ' : d < 0 ? 'Troppo scura' + (d < -2 ? ', la tacca è uscita a sinistra. ' : '. ') : 'Troppo chiara' + (d > 2 ? ', la tacca è uscita a destra. ' : '. ')) + m + (iso >= 1600 ? ' Con questi ISO si vede la grana.' : '');
+    if (ok) PROVE.forEach((p, i) => { if (p[1](t)) fatte[i] = true; });
+    $('missioni').innerHTML = PROVE.map((p, i) => `<li class="${fatte[i] ? 'ok' : ''}">${p[0]}${fatte[i] ? '<strong>. Fatta</strong>' : ''}</li>`).join('');
+    const righe = [['n', 'Diaframma', 'f/' + String(N).replace('.', ','), 'foro più grande', 'foro più piccolo', FF.length], ['t', 'Tempo', X.scrivi(t), 'più lungo', 'più veloce', X.TEMPI.length], ['i', 'ISO', iso, 'meno', 'più', II.length]];
+    if (!$('manopole').children.length) { $('manopole').innerHTML = righe.map(([k, n, , a, b]) => `<div><button data-k="${k}" data-d="-1" aria-label="${n}, ${a}">−</button><span><b></b><span class="soft">${n}</span></span><button data-k="${k}" data-d="1" aria-label="${n}, ${b}">+</button></div>`).join(''); $('manopole').onclick = e => { const b = e.target.closest('button'); if (!b) return; const k = b.dataset.k, L = { n: FF, t: X.TEMPI, i: II }[k].length; sim[k] = Math.max(0, Math.min(L - 1, sim[k] + +b.dataset.d)); palestra(); }; }
+    righe.forEach((r, i) => { $('manopole').children[i].querySelector('b').textContent = r[2]; });
+  }
+  $('ricomincia').onclick = () => { sim = via0(); fatte = [false, false, false]; palestra(); };
+  $('d1').innerHTML = D.iride(8);
+  $('d2').innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48" fill="var(--corpo)"/><path d="M50 50V8A42 42 0 0 1 90 63Z" fill="var(--sole)"/><path d="M50 50V14M50 50L78 58" stroke="#10202e" stroke-width="5" stroke-linecap="round"/></svg>';
+  $('d3').innerHTML = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48" fill="var(--corpo)"/>' + [16, 26, 38, 52].map((h, i) => `<rect x="${22 + i * 15}" y="${76 - h}" width="11" height="${h}" rx="3" fill="var(--sole)" opacity="${.45 + i * .18}"/>`).join('') + '</svg>';
+  const nastro = (t, v, a, b, inv) => `<h3 style="font-size:16px;margin-top:14px">${t}</h3><div class="nastro">${v.map((x, i) => { const k = i / (v.length - 1), q = inv ? 1 - k : k; return `<span style="background:color-mix(in srgb,#ffd24a ${Math.round(q * 100)}%,#17405c);color:${q > .45 ? '#10202e' : '#fff'}">${x}</span>`; }).join('')}</div><div class="estremi"><span>${a}</span><span>${b}</span></div>`;
+  $('nastri').innerHTML = nastro('Diaframma', ['f/16', 'f/11', 'f/8', 'f/5,6', 'f/4'], 'meno luce, più nitido', 'più luce') + nastro('Tempo', ['1/500', '1/250', '1/125', '1/60', '1/30'], 'meno luce, blocca', 'più luce, rischio mosso') + nastro('ISO', ['100', '200', '400', '800', '1600'], 'più scura, pulita', 'più chiara, con grana');
+
+  const vai = t => { scelto = t; corr = 0; disegna(); };
+
+  async function meteo() {
+    const { lat, lon } = st;
+    if (st.meteo && Math.abs(st.meteo.lat - lat) + Math.abs(st.meteo.lon - lon) > .2) st.meteo = null;
+    msgMeteo = 'Scarico il meteo…'; disegna();
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,wind_gusts_10m,precipitation_probability&timeformat=unixtime&timezone=GMT&forecast_days=7`);
+      if (!r.ok) throw 0;
+      const h = (await r.json()).hourly;
+      if (lat !== st.lat || lon !== st.lon) return;
+      st.meteo = { lat, lon, presa: Date.now(), time: h.time, tot: h.cloud_cover, basse: h.cloud_cover_low, medie: h.cloud_cover_mid, alte: h.cloud_cover_high, vis: h.visibility, raffica: h.wind_gusts_10m, pioggia: h.precipitation_probability };
+      msgMeteo = ''; salva();
+    } catch (e) { msgMeteo = 'Meteo non raggiungibile. Scegli il cielo qui sopra guardando in alto.'; }
+    disegna();
+  }
+  const luogo = (nome, lat, lon) => { Object.assign(st, { nome, lat, lon }); foto = null; corr = 0; $('msgfoto').textContent = ''; salva(); meteo(); };
+
+  function gps(silenzioso) {
+    if (!navigator.geolocation) { if (!silenzioso) $('msgluogo').textContent = 'Posizione non disponibile: cerca il posto qui sotto.'; return; }
+    $('msgluogo').textContent = 'Cerco la posizione…';
+    navigator.geolocation.getCurrentPosition(p => { $('msgluogo').textContent = 'Posizione trovata.'; st.gps = true; luogo('La mia posizione', +p.coords.latitude.toFixed(3), +p.coords.longitude.toFixed(3)); },
+      () => { $('msgluogo').textContent = 'Non riesco a leggere la posizione. Controlla il permesso in Impostazioni, oppure cerca il posto qui sotto.'; }, { timeout: 12000, maximumAge: 300000 });
+  }
+
+  let attesa, giro = 0;
+  $('cerca').oninput = () => {
+    const s = $('cerca').value.trim(), mio = ++giro; clearTimeout(attesa);
+    const mostra = v => { $('trovati').replaceChildren(...v.slice(0, 6).map(([n, a, o, d]) => { const b = document.createElement('button'); b.textContent = n + (d ? ', ' + d : ''); b.onclick = () => { st.gps = false; luogo(n, a, o); $('trovati').replaceChildren(); $('cerca').value = ''; $('msgluogo').textContent = 'Luogo impostato: ' + n + '.'; }; return b; })); };
+    if (!s) return mostra([]);
+    const c = /^(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)$/.exec(s);
+    if (c && Math.abs(c[1]) <= 90 && Math.abs(c[2]) <= 180) return mostra([[c[1] + ', ' + c[2], +c[1], +c[2]]]);
+    const qui = LUOGHI.filter(l => l[0].toLowerCase().includes(s.toLowerCase())); mostra(qui);
+    if (s.length > 2) attesa = setTimeout(async () => {
+      try {
+        const j = await (await fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=it&name=' + encodeURIComponent(s))).json();
+        if (mio === giro && j.results) mostra(j.results.map(r => [r.name, r.latitude, r.longitude, r.admin1 || r.country || '']));
+      } catch (e) { if (mio === giro && !qui.length) $('msgluogo').textContent = 'Ricerca non disponibile senza rete: scrivi le coordinate.'; }
+    }, 400);
+  };
+  $('cambia').onclick = () => { const p = $('pannello'); p.hidden = !p.hidden; $('cambia').setAttribute('aria-expanded', !p.hidden); $('cambia').textContent = p.hidden ? 'Luogo e cielo' : 'Chiudi'; if (!p.hidden) p.scrollIntoView({ block: 'start' }); };
+  $('gps').onclick = () => gps(false);
+  $('adesso').onclick = () => vai(null);
+  $('minuti').oninput = e => { const d = new Date(istante()); d.setHours(0, +e.target.value, 0, 0); vai(d.getTime()); };
+  $('giorno').onchange = e => { const [a, m, g] = e.target.value.split('-').map(Number); if (!g) return; const d = new Date(istante()); d.setFullYear(a, m - 1, g); vai(d.getTime()); };
+  $('focale').oninput = e => { st.f[st.lente] = +e.target.value; salva(); disegna(); };
+  $('scura').onclick = () => { corr = Math.max(-9, corr - 1); disegna(); };
+  $('chiara').onclick = () => { corr = Math.min(9, corr + 1); disegna(); };
+  $('azzera').onclick = () => { corr = 0; disegna(); };
+  $('aggiorna').onclick = meteo;
+  $('togli').onclick = () => { foto = null; $('msgfoto').textContent = ''; disegna(); };
+  // Su iPhone l'evento può mancare al ritorno dalla fotocamera: si ricontrolla anche quando la pagina torna visibile.
+  let leggo = false, aperta = false;
+  const dopo = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('tempo scaduto')), ms))]);
+  async function leggiFoto() {
+    const inp = $('foto'), file = inp.files[0];
+    if (!file || leggo) return;
+    leggo = true; aperta = false; foto = null;
+    $('msgfoto').textContent = 'Leggo la foto…';
+    let msg = '', x = null;
+    try {
+      const buf = await dopo(new Promise((si, no) => { const r = new FileReader(); r.onload = () => si(r.result); r.onerror = () => no(r.error || new Error('lettura fallita')); r.readAsArrayBuffer(file); }), 20000);
+      x = X.exif(buf);
+      if (!x) msg = 'Foto ricevuta (' + (file.type || 'tipo ignoto') + ', ' + Math.round(file.size / 1024) + ' KB), ma senza i dati di scatto. Scattala con l\'app Fotocamera, poi sceglila dalla libreria.';
+      else if (!x.quando) x.quando = Date.now();
+      if (x && Date.now() - x.quando > 20 * 60000) msg = 'Questa foto è vecchia (' + new Date(x.quando).toLocaleString('it-IT') + '): la luce sarà cambiata. Scattane una adesso.';
+    } catch (e) { msg = 'Foto ricevuta, ma non riesco a leggerla (' + (e && e.message || 'errore') + ').'; }
+    inp.value = ''; leggo = false;
+    if (!msg) { foto = x; corr = 0; scelto = null; }
+    $('msgfoto').textContent = msg; disegna();
+  }
+  const ritorno = () => setTimeout(() => {
+    if ($('foto').files.length) leggiFoto();
+    else if (aperta && !leggo && !document.hidden) { aperta = false; $('msgfoto').textContent = 'Non ho ricevuto nessuna foto. Scattala con l\'app Fotocamera, poi sceglila dalla libreria.'; }
+  }, 2500);
+  $('foto').onclick = () => { aperta = true; $('msgfoto').textContent = 'In attesa della foto…'; };
+  $('foto').onchange = $('foto').oninput = leggiFoto;
+  $('foto').addEventListener('cancel', ritorno);
+  addEventListener('focus', ritorno);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ritorno(); });
+
+  mostra('scatta'); if (st.gps) gps(true); meteo();
+  setInterval(() => { if (scelto === null) disegna(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { disegna(); if (!st.meteo || Date.now() - st.meteo.presa > 3600000) meteo(); } });
+  const ro = new ResizeObserver(() => { if (vista === 'scatta') disegna(); }); ro.observe($('eroe'));
+  if ('serviceWorker' in navigator) try { navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); } catch (e) {}
+}
+</script>
 </body>
 </html>
