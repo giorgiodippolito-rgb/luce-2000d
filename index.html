@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Luce per la 2000D</title>
+<meta name="claude:search" content="App per fotografare panorami in manuale con una Canon EOS 2000D. In base a luogo, ora e obiettivo propone diaframma, tempo e ISO, poi guida passo per passo con il disegno del tasto da premere, e ha una palestra per esercitarsi con l'esposizione. La prima schermata è un paesaggio marino illustrato che cambia con la luce del momento. Simile a un esposimetro o a un corso di fotografia.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Luce 2000D">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+@font-face{font-family:Luce;src:url(font.woff2) format("woff2");font-weight:300 900;font-display:swap}
+:root{color-scheme:light;--bg:#f3f8fa;--carta:#fff;--ink:#0b2430;--soft:#4a626e;--line:#d3e0e6;--sole:#ffd24a;--corpo:#24343f;--tasto:#51646f;--scritta:#e6eef2;--schermo:#0a141b}
+:root.notte{color-scheme:dark;--bg:#070d1e;--carta:#121b34;--ink:#eef3fb;--soft:#a9b7cf;--line:#2a3657;--corpo:#2b3856;--tasto:#4d5d82;--scritta:#eef3fb;--schermo:#04070f}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 Luce,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+.in{max-width:720px;margin:0 auto;padding-inline:18px}
+h1,h2,h3{line-height:1.12;margin:0;font-weight:800;letter-spacing:-.015em}h2{font-size:26px;margin-bottom:12px}h3{font-size:19px}
+p{margin:0 0 10px;max-width:64ch}.soft{color:var(--soft);font-size:15px}
+button,input,.btn{font:inherit;color:inherit}
+button,.btn{min-height:46px;border:0;background:var(--carta);border-radius:14px;padding:9px 16px;cursor:pointer;box-shadow:inset 0 0 0 1px var(--line);font-weight:600}
+[aria-pressed=true]{background:var(--ink);color:var(--bg);box-shadow:none}
+.forte{background:var(--sole);color:#10202e;box-shadow:none;font-weight:800}
+input[type=text],input[type=date]{width:100%;min-height:46px;border:1px solid var(--line);background:var(--carta);border-radius:14px;padding:9px 14px}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--sole)}
+:focus-visible{outline:3px solid var(--sole);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px}.blocco{padding-block:26px 6px}
+.anello{animation:batte 1.4s ease-in-out infinite}@keyframes batte{50%{opacity:.15}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<main id="v-scatta">
+<style>
+#eroe{position:relative;color:#fff;height:clamp(600px,calc(100svh - 74px),860px);overflow:hidden;display:flex;flex-direction:column}
+#cielo{position:absolute;inset:0;width:100%;height:100%}
+#eroe .in{position:relative;width:100%}
+.testa{padding-top:max(18px,calc(env(safe-area-inset-top) + 8px));display:flex;justify-content:space-between;align-items:start;gap:12px}
+#orologio{font-size:clamp(60px,19vw,92px);font-weight:800;line-height:.95;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+#fase{font-size:18px;font-weight:700}
+.vetro{background:rgba(5,14,30,.42);color:#fff;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
+.fondo{margin-top:auto;padding-bottom:18px}
+#eroe input[type=range]{display:block}
+#valori{display:grid;grid-template-columns:auto 1fr auto;gap:18px;margin:0 0 12px}
+#valori dt{font-size:14px;opacity:.85}
+#valori dd{margin:0;font-size:clamp(33px,10.4vw,54px);font-weight:800;line-height:1;letter-spacing:-.04em;white-space:nowrap}
+#via{width:100%;min-height:56px;font-size:19px}
+#fasi{overflow-x:auto;flex-wrap:nowrap;margin-inline:-18px;padding:18px 18px 4px;scrollbar-width:none}#fasi button{flex:none;font-size:15px;padding-inline:13px}
+.avviso{background:var(--sole);color:#10202e;border-radius:14px;padding:12px 14px;font-weight:600}
+</style>
+<header id="eroe">
+  <svg id="cielo" aria-hidden="true"></svg>
+  <div class="in testa"><div><h1 id="luogo" style="font-size:20px"></h1><div id="orologio"></div><div id="fase"></div></div><button id="cambia" class="vetro" aria-expanded="false">Luogo e cielo</button></div>
+  <div class="in fondo">
+    <label for="minuti" style="font-size:14px">Trascina per cambiare ora</label>
+    <input type="range" id="minuti" min="0" max="1435" step="5">
+    <dl id="valori"><div><dt>Diaframma</dt><dd id="vN"></dd></div><div><dt>Tempo</dt><dd id="vT"></dd></div><div><dt>ISO</dt><dd id="vI"></dd></div></dl>
+    <button id="via" class="forte">Guidami passo per passo</button>
+  </div>
+</header>
+<div class="in">
+  <div class="row" id="fasi"></div>
+  <section id="pannello" class="blocco" hidden>
+    <h2>Luogo e cielo</h2>
+    <div class="row"><button id="gps">Usa la mia posizione</button><button id="adesso">Torna ad adesso</button></div>
+    <p style="margin-top:14px"><label for="cerca">Cerca un posto o scrivi le coordinate</label><input type="text" id="cerca" autocomplete="off" placeholder="Matera, oppure 40.47, 17.23"></p>
+    <div class="row" id="trovati"></div>
+    <p style="margin-top:12px"><label for="giorno">Giorno</label><input type="date" id="giorno"></p>
+    <p id="msgluogo" class="soft" role="status"></p>
+    <p>Com'è il cielo?</p>
+    <div class="row" id="nubi"></div>
+    <p id="meteo" style="margin-top:12px"></p>
+    <button id="aggiorna">Aggiorna meteo</button>
+    <p class="soft" style="margin-top:12px">Dati meteo: <a href="https://open-meteo.com/" style="color:inherit">Open-Meteo.com</a> (CC BY 4.0). Gli orari sono nel fuso del telefono.</p>
+  </section>
+  <div id="avvisi" style="margin-top:14px"></div>
+
+<style>
+#scene{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+#scene button{display:grid;justify-items:center;gap:4px;padding:12px 6px;font-size:15px;line-height:1.2}#scene svg{width:32px}
+#perche{display:grid;gap:14px;margin:0}#perche dt{font-weight:800;font-size:19px}#perche dd{margin:0;max-width:62ch}
+</style>
+  <section class="blocco"><h2>Cosa fotografi?</h2><div id="scene"></div></section>
+  <section class="blocco"><h2>Con quale obiettivo?</h2>
+    <div class="row" id="lenti"></div>
+    <label for="focale" style="display:block;margin-top:14px">Focale, il numero sull'anello dello zoom: <strong id="vF"></strong></label>
+    <input type="range" id="focale" step="1">
+    <div class="row" id="opzioni"></div>
+  </section>
+  <section class="blocco"><h2>Perché questi valori</h2><dl id="perche"></dl><p id="fonte" class="soft" style="margin-top:14px"></p></section>
+  <section class="blocco"><h2>Misura la luce con l'iPhone</h2>
+    <p>Facoltativo, utile con nuvole o luce strana. Scatta con l'app Fotocamera, senza zoom e con cielo e terra in parti simili. Poi torna qui e scegli quella foto: resta sul telefono.</p>
+    <p class="soft">Non usare "Scatta foto" nel menu che si apre: l'iPhone toglie i dati che servono.</p>
+    <div class="btn" style="position:relative;display:inline-flex;align-items:center;overflow:hidden"><span aria-hidden="true">Scegli la foto dalla libreria</span><input type="file" id="foto" accept="image/*" aria-label="Scegli la foto dalla libreria" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:60px;cursor:pointer"></div>
+    <button id="togli" hidden>Torna alla stima</button>
+    <p id="msgfoto" role="status" style="margin-top:10px;font-weight:700"></p>
+  </section>
+</div>
+</main>
+
+<main id="v-imposta" hidden>
+<style>
+#v-imposta,#v-impara{padding-top:max(20px,calc(env(safe-area-inset-top) + 10px))}
+#barra{display:flex;gap:4px;margin:12px 0 20px}#barra i{flex:1;height:6px;border-radius:3px;background:var(--line)}#barra i.ok{background:var(--sole);box-shadow:inset 0 0 0 1px rgba(16,32,46,.25)}
+#passo h2{font-size:32px}#passo .valore{font-size:clamp(46px,15vw,76px);font-weight:800;letter-spacing:-.04em;line-height:1;margin:0 0 14px}
+.fig{margin:0 0 16px}.fig svg{display:block;width:100%;max-width:340px;margin:0 auto}
+#passo ol{padding:0;margin:0 0 16px;list-style:none;counter-reset:a;display:grid;gap:12px}
+#passo li{counter-increment:a;display:grid;grid-template-columns:34px 1fr;gap:12px;font-size:18px;line-height:1.4}
+#passo li::before{content:counter(a);width:34px;height:34px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-weight:800;font-size:16px}
+.nota{background:var(--carta);border-radius:14px;padding:13px 15px;margin-bottom:12px;box-shadow:inset 0 0 0 1px var(--line)}.nota b{display:block}
+.muovi{position:sticky;bottom:calc(70px + env(safe-area-inset-bottom));display:grid;grid-template-columns:1fr 2fr;gap:8px;padding-block:12px;background:var(--bg)}.muovi button{min-height:56px;font-size:18px}
+</style>
+<div class="in">
+  <div class="soft" id="conta"></div><div id="barra" aria-hidden="true"></div>
+  <div id="passo" aria-live="polite"></div>
+  <div class="row" id="ritocco" hidden style="margin-bottom:12px"><button id="scura">È troppo scura</button><button id="chiara">È troppo chiara</button><button id="azzera" hidden>Azzera</button></div>
+  <div class="muovi"><button id="indietro">Indietro</button><button id="avanti" class="forte">Fatto, avanti</button></div>
+</div>
+</main>
+
+<main id="v-impara" hidden>
+<style>
+#sim{position:relative;border-radius:20px;overflow:hidden;background:#000;aspect-ratio:3/2;margin-bottom:12px}#sim>svg{position:absolute;inset:0;width:100%;height:100%}
+#grana{mix-blend-mode:overlay;pointer-events:none}
+#manopole{display:grid;gap:8px;margin:12px 0}
+#manopole div{display:grid;grid-template-columns:52px 1fr 52px;align-items:center;gap:8px;text-align:center}
+#manopole button{min-height:52px;font-size:26px;padding:0;line-height:1}#manopole b{font-size:25px;font-weight:800;display:block;line-height:1.1}
+#missioni{display:grid;gap:8px;padding:0;margin:0 0 12px;list-style:none}
+#missioni li{padding:12px 14px;border-radius:14px;background:var(--carta);box-shadow:inset 0 0 0 1px var(--line)}#missioni li.ok{background:var(--sole);color:#10202e;box-shadow:none}
+.trio{display:grid;grid-template-columns:86px 1fr;gap:16px;align-items:center;padding-block:14px}.trio svg{width:86px}.trio p:last-child{margin:0}
+details{border-top:1px solid var(--line)}details:last-of-type{border-bottom:1px solid var(--line)}summary{cursor:pointer;font-weight:700;font-size:18px;padding:14px 0;min-height:48px}details p{padding-bottom:8px}
+.nastro{display:flex;gap:2px;margin:6px 0 2px}.nastro span{flex:1;padding:12px 2px;text-align:center;font-weight:800;font-size:14px;color:#fff}
+.estremi{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--soft)}
+</style>
+<div class="in">
+  <h2 style="font-size:34px">Palestra</h2>
+  <p>Qui sbagli gratis. Cambia i tre valori e guarda cosa succede alla foto: sotto c'è la riga che vedi nel mirino della Canon.</p>
+  <div id="sim"><svg id="scenasim" role="img" aria-label="Anteprima della foto con i valori scelti"></svg><svg id="grana" aria-hidden="true"><filter id="fg"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="4"/><feColorMatrix values="0 0 0 0 .5  0 0 0 0 .5  0 0 0 0 .5  2.4 0 0 0 -.7"/></filter><filter id="fg2"><feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="4"/><feColorMatrix type="saturate" values=".4"/></filter><rect width="100%" height="100%" filter="url(#fg2)"/></svg></div>
+  <div id="tacca"></div>
+  <p id="esito" role="status" style="font-weight:700;margin-top:10px"></p>
+  <div id="manopole"></div>
+  <h3 style="margin:18px 0 10px">Tre prove</h3>
+  <ul id="missioni"></ul>
+  <button id="ricomincia">Ricomincia</button>
+
+  <section class="blocco"><h2>I tre valori, in parole semplici</h2>
+    <p>Pensa a un secchio da riempire d'acqua. L'acqua è la luce e la foto è giusta quando il secchio è pieno, né mezzo vuoto né traboccante.</p>
+    <div class="trio"><div id="d1"></div><div><h3>Diaframma, il rubinetto</h3><p>È il foro dentro l'obiettivo. Il numero va al contrario: f/4 è un foro grande, f/16 piccolissimo. Più è piccolo, meno luce entra, ma più cose sono nitide da vicino a lontano. Per i panorami si parte da f/8.</p></div></div>
+    <div class="trio"><div id="d2"></div><div><h3>Tempo, quanto resta aperto</h3><p>1/250 è un attimo e blocca tutto. 2 secondi sono lunghi: l'acqua diventa seta, ma se tieni la macchina in mano viene tutto mosso.</p></div></div>
+    <div class="trio"><div id="d3"></div><div><h3>ISO, l'amplificatore</h3><p>Schiarisce la foto quando la luce non basta, ma aggiunge grana. Tieni 100 finché puoi e alzalo solo se il tempo diventa troppo lungo per la tua mano.</p></div></div>
+    <h3 style="margin-top:14px">Uno "stop" è il doppio, o la metà, della luce</h3>
+    <p>Ogni casella vale uno stop rispetto a quella accanto. Se ne togli uno da una parte, aggiungilo da un'altra e la foto resta luminosa uguale. Sulla Canon tempo e diaframma si muovono di un terzo di stop per scatto: tre scatti fanno uno stop.</p>
+    <div id="nastri"></div>
+  </section>
+
+  <section class="blocco"><h2>Qualcosa non va?</h2>
+    <details><summary>La foto è troppo scura o troppo chiara</summary><p>Scura: allunga il tempo, per esempio da 1/250 a 1/125. Se sei a mano libera e la foto rischia di venire mossa, alza gli ISO. Chiara: fai il contrario, partendo dal tempo. Lascia il diaframma per ultimo.</p></details>
+    <details><summary>È mossa: tutto è tremolante</summary><p>Il tempo è troppo lungo per la mano. Usa 1/125 o più veloce con il 10-18 e il 18-55. Con il 75-300 a 300 mm serve circa 1/500. Poi alza gli ISO finché la tacca torna a zero, oppure appoggia la macchina.</p></details>
+    <details><summary>È sfocata: solo una parte è nitida</summary><p>Il fuoco è finito nel punto sbagliato. Metti l'obiettivo su AF, scegli il punto centrale, mettilo su ciò che conta e premi a metà finché senti il bip. Per i panorami controlla anche di essere almeno a f/8.</p></details>
+    <details><summary>Premo e non scatta</summary><p>Quasi sempre non riesce a mettere a fuoco. Punta un bordo netto, come una casa contro il cielo, oppure passa a MF. Se il soggetto è troppo vicino, fai un passo indietro.</p></details>
+    <details><summary>La tacca non è a zero ma la foto mi piace</summary><p>Tienila così. La tacca è un consiglio: al tramonto spesso è meglio un po' a sinistra, perché i colori del cielo restano pieni.</p></details>
+    <details><summary>I colori sono strani</summary><p>È il bilanciamento del bianco rimasto da un'altra uscita. Premi il tasto in basso, WB, e scegli quello indicato nella guida. Se scatti in RAW lo puoi cambiare anche dopo, senza perdere qualità.</p></details>
+    <details><summary>Mi sono perso e il momento sta passando</summary><p>Gira la ghiera grande su Av, imposta f/8 con la rotella e scatta: al tempo pensa la macchina. Se è buio, appoggiala da qualche parte. Tornerai su M con calma.</p></details>
+  </section>
+</div>
+</main>
+
+<style>
+nav{position:fixed;inset:auto 0 0;background:var(--carta);border-top:1px solid var(--line);padding:6px 12px calc(6px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:6px;z-index:5}
+nav button{flex:1;max-width:220px;min-height:58px;display:grid;justify-items:center;align-content:center;gap:1px;background:none;box-shadow:none;padding:4px;font-size:14px;color:var(--soft)}nav svg{width:25px}
+nav button[aria-current=page]{color:#10202e;background:var(--sole);font-weight:800}
+</style>
+<nav id="tab" aria-label="Sezioni"></nav>
+<script src="motore.js"></script>
+<script src="disegni.js"></script>
+<script src="guida.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
