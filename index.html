@@ -58,6 +58,7 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--sole)}
     <label for="minuti" style="font-size:14px">Trascina per cambiare ora</label>
     <input type="range" id="minuti" min="0" max="1435" step="5">
     <dl id="valori"><div><dt>Diaframma</dt><dd id="vN"></dd></div><div><dt>Tempo</dt><dd id="vT"></dd></div><div><dt>ISO</dt><dd id="vI"></dd></div></dl>
+    <p id="conlente" style="margin:0 0 10px;font-weight:600"></p>
     <button id="via" class="forte">Guidami passo per passo</button>
   </div>
 </header>
@@ -84,7 +85,16 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--sole)}
 #perche{display:grid;gap:14px;margin:0}#perche dt{font-weight:800;font-size:19px}#perche dd{margin:0;max-width:62ch}
 </style>
   <section class="blocco"><h2>Cosa fotografi?</h2><div id="scene"></div></section>
-  <section class="blocco"><h2>Con quale obiettivo?</h2>
+  <section class="blocco"><h2>Quale obiettivo montare</h2>
+<style>
+#viste{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+#viste button{padding:0 0 9px;overflow:hidden;font-size:14px;line-height:1.2;display:grid;gap:8px;align-content:start}#viste span{padding-inline:5px}#viste svg{display:block;width:100%;aspect-ratio:1}
+#cons{background:var(--carta);border-radius:20px;padding:18px;box-shadow:inset 0 0 0 1px var(--line);margin-bottom:22px}
+#cons .grande{font-size:36px;font-weight:800;letter-spacing:-.03em;line-height:1.05;margin:2px 0 10px}#cons h3{font-size:17px;margin:14px 0 3px}#cons button{width:100%;margin-top:14px}
+</style>
+    <div id="domanda"><p>Cosa vuoi far vedere? Le tre immagini sono lo stesso posto, visto con i tuoi tre obiettivi.</p><div id="viste"></div></div>
+    <div id="cons" aria-live="polite"></div>
+    <h3 style="margin-bottom:10px">Quello che hai montato</h3>
     <div class="row" id="lenti"></div>
     <label for="focale" style="display:block;margin-top:14px">Focale, il numero sull'anello dello zoom: <strong id="vF"></strong></label>
     <input type="range" id="focale" step="1">

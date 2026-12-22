@@ -1,5 +1,5 @@
 // Rete prima, copia salvata se manca il segnale. Il meteo non passa di qui.
-const C = 'luce2000d-4', F = ['./', 'index.html', 'motore.js', 'app.js', 'disegni.js', 'guida.js', 'font.woff2', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const C = 'luce2000d-5', F = ['./', 'index.html', 'motore.js', 'app.js', 'disegni.js', 'guida.js', 'font.woff2', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('luce2000d') && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

@@ -9,7 +9,7 @@ const Guida = (() => {
       t: 'Prepara l\'obiettivo', v: f + ' mm', d: D.lente({ af: !stelle, is: c.haIS ? !c.fermo : null, acceso: ['zoom', 'af', ...(c.haIS ? ['is'] : [])] }),
       a: [`Monta il ${nome} e togli il tappo.`, `Gira l'anello dello zoom fino a circa ${f}.`, stelle ? 'Sposta la levetta AF/MF su MF: di notte si mette a fuoco a mano.' : 'Sposta la levetta AF/MF su AF.',
         ...(c.haIS ? [c.fermo ? 'Metti lo stabilizzatore su OFF: a macchina ferma non serve e può peggiorare la foto.' : 'Metti lo stabilizzatore su ON.'] : []), ...(c.fermo ? ['Fissa la macchina sul treppiede, o appoggiala su qualcosa di stabile.'] : [])],
-      n: ['Se hai già scattato altre volte', 'Fai comunque questo controllo: una levetta spostata nello zaino è l\'errore più comune.']
+      n: c.cons.l === c.lente ? ['Perché questo obiettivo', c.cons.perche] : ['Hai scelto il ' + nome, `Va bene lo stesso. Per questa foto però io monterei il ${c.cons.nome}: trovi il motivo in Scatta, sotto "Quale obiettivo montare".`]
     });
     P.push({ t: 'Passa in manuale', v: 'M', d: D.macchina(['ghieraM'], ['M']), a: ['Accendi la macchina con la levetta su ON.', 'Gira la ghiera grande in alto finché la M è allineata alla lineetta bianca.'], n: ['Cosa cambia', 'Da ora decidi tu tempo, diaframma e ISO. La macchina non corregge niente da sola: restano come li lasci.'] });
     P.push({ t: 'Imposta gli ISO', v: String(E.iso), d: D.macchina(['su', 'set'], ['ISO ' + E.iso]), a: ['Premi il tasto in alto della croce, con scritto ISO.', `Con i tasti sinistra e destra scegli ${E.iso}.`, 'Premi SET per confermare.'], n: ['Attento', 'Non lasciare AUTO: la macchina cambierebbe la luminosità di nascosto e la tacca non ti aiuterebbe più.'] });
@@ -46,5 +46,40 @@ const Guida = (() => {
     });
     return P;
   }
-  return { passi };
+
+  // Quale obiettivo montare. c: {scena, scopo: tutto|soggetto|lontano, alt, vis, cav, vicino}
+  function consiglia(c) {
+    const giu = c.alt < -4, foschia = c.vis != null && c.vis < 8000;
+    let l, f, perche, trucco, altri;
+    if (c.scena === 'stelle') {
+      l = 'a'; f = 10;
+      perche = 'Abbraccia la fetta di cielo più grande e permette pose fino a 20 secondi prima che le stelle diventino strisce.';
+      trucco = 'Tieni in basso un pezzo di terra, un albero o una torre: il cielo da solo non dà il senso della grandezza.';
+      altri = [['18-55', 'A 18 mm si apre un po\' di più, ma devi scattare in metà tempo e prendi meno cielo.'], ['75-300', 'Ingrandisce così tanto che le stelle si muovono in un attimo.']];
+    } else if (c.scopo === 'tutto') {
+      l = 'a'; f = c.vicino || c.scena === 'sole' || c.scena === 'acqua' ? 10 : 14;
+      perche = { sole: 'Fa entrare tutto il cielo colorato, e chiudendo a f/11 il sole diventa una stella a raggi.', acqua: 'Riempie il basso della foto con l\'acqua in movimento, che è la vera protagonista.', citta: 'Fa entrare tutta la città e il cielo, e il suo stabilizzatore aiuta con poca luce.' }[c.scena] || 'È il più largo che hai: prende cielo, terra e tutto quello che c\'è in mezzo, e tiene nitido da vicino a lontano.';
+      trucco = 'Tutto quello che è lontano diventa piccolo. Avvicinati a qualcosa, come uno scoglio, un muretto o dei fiori, e mettilo in basso: senza, la foto sembra vuota.';
+      altri = [['18-55', 'Taglierebbe i lati. Usalo se il panorama ti sembra vuoto e c\'è un punto che spicca.'], ['75-300', 'Vedresti solo un pezzetto della scena.']];
+    } else if (c.scopo === 'soggetto') {
+      l = 'b'; f = 35;
+      perche = 'Dà proporzioni vicine a quelle che vedi a occhio nudo: il soggetto ha il giusto peso e intorno resta il paesaggio.';
+      trucco = 'Non metterlo al centro: spostalo a un terzo della foto e lascia più spazio dalla parte verso cui guarda o cammina.';
+      altri = [['10-18', 'Il soggetto diventerebbe un puntino in mezzo al paesaggio.'], ['75-300', 'Lo ingrandisce, ma perdi il luogo in cui si trova.']];
+    } else {
+      const motivo = c.scena === 'sole' && c.alt > 3 ? 'Il 75-300 sarebbe più adatto a un dettaglio lontano, ma con il sole ancora alto può danneggiare occhi e sensore.' : foschia ? 'Il 75-300 ingrandirebbe anche la foschia: oggi si vede poco lontano e verrebbe tutto grigio.' : giu && !c.cav ? 'Il 75-300 a mano con questa luce verrebbe mosso. Con un treppiede torna la scelta giusta.' : '';
+      if (motivo) {
+        l = 'b'; f = 55; perche = motivo + ' Usa il 18-55 al massimo dello zoom.';
+        trucco = 'Se puoi, avvicinati a piedi. In più puoi ritagliare la foto dopo: i 24 megapixel te lo permettono.';
+        altri = [['75-300', 'Da riprovare quando la condizione qui sopra cambia.'], ['10-18', 'Il dettaglio sparirebbe.']];
+      } else {
+        l = 'c'; f = 135;
+        perche = 'Avvicina ciò che è lontano e schiaccia i piani: colline, case e mare sembrano uno dietro l\'altro, a strati.' + (c.scena === 'sole' ? ' Il sole basso appare anche molto più grande.' : '');
+        trucco = 'Cerca linee che si ripetono, come colline o tetti. Ogni piccolo tremolio si vede: appoggiati a qualcosa e controlla la nitidezza ingrandendo la foto.';
+        altri = [['18-55', 'A 55 mm arrivi a metà strada. Usalo se c\'è vento e non hai un appoggio.'], ['10-18', 'Il dettaglio sparirebbe.']];
+      }
+    }
+    return { l, f, perche, trucco, altri, nome: X.LENTI[l].nome };
+  }
+  return { passi, consiglia };
 })();

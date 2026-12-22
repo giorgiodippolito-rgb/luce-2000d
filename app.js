@@ -5,7 +5,7 @@
   const NUBI = [['auto', 'Dal meteo'], ['0', 'Sereno'], ['0.55', 'Velato'], ['0.85', 'Coperto'], ['1.1', 'Molto scuro']];
   const OPZ = [['cav', 'Treppiede'], ['raw', 'Scatto in RAW'], ['vicino', 'Primo piano vicino'], ['is18', '18-55 con sigla IS'], ['is75', '75-300 con sigla IS']];
 
-  let st = { nome: 'Taranto', lat: 40.47, lon: 17.23, lente: 'a', f: { a: 10, b: 18, c: 100 }, scena: 'panorama', nubi: 'auto', cav: false, raw: true, vicino: false, is18: false, is75: false, meteo: null };
+  let st = { nome: 'Taranto', lat: 40.47, lon: 17.23, lente: 'a', f: { a: 10, b: 18, c: 100 }, scena: 'panorama', scopo: 'tutto', nubi: 'auto', cav: false, raw: true, vicino: false, is18: false, is75: false, meteo: null };
   try { st = { ...st, ...JSON.parse(localStorage.getItem(CHIAVE) || '{}') }; } catch (e) {}
   const salva = () => { try { localStorage.setItem(CHIAVE, JSON.stringify(st)); } catch (e) {} };
 
@@ -118,13 +118,31 @@
 
     // Guida (la 2000D non permette di scegliere i Kelvin, solo le preimpostazioni)
     const wb = stelle ? ['Fluorescente', 'Toglie il giallo delle luci lontane e lascia il cielo blu scuro. In RAW lo rifinisci dopo.'] : st.scena === 'citta' && S.alt < -4 ? ['Auto', 'Di sera ci sono lampioni di colori diversi: lascia fare alla macchina.'] : S.alt < -1 ? ['Luce diurna', 'Lascia al cielo il suo blu. In automatico la macchina proverebbe a toglierlo.'] : S.alt < 6 ? ['Nuvoloso', 'Scalda i toni e fa risaltare l\'oro della luce bassa. In automatico si spegnerebbe.'] : nub > .7 ? ['Nuvoloso', 'Con il cielo coperto la luce è fredda: questa impostazione la riscalda un po\'.'] : ['Luce diurna', 'È fatto per il sole pieno e dà gli stessi colori in tutti gli scatti.'];
-    PASSI = Guida.passi({ E, f, lente: st.lente, haIS, scena: st.scena, raw: st.raw, alt: S.alt, Z, wb, n1, fermo, stile: st.raw || S.alt < -4 ? 'Standard' : 'Paesaggio', aeb: st.scena === 'sole' || (st.scena === 'panorama' && S.alt < 6 && S.alt > -4) });
+    const cons = Guida.consiglia({ scena: st.scena, scopo: st.scopo, alt: S.alt, vis: p ? p.vis : null, cav: st.cav, vicino: st.vicino });
+    obiettivo(cons, S, nub, scegli); $('conlente').textContent = 'Con il ' + L.nome + ' a ' + f + ' mm' + (cons.l === st.lente ? '' : '. Ti consiglio il ' + cons.nome);
+    PASSI = Guida.passi({ E, cons, f, lente: st.lente, haIS, scena: st.scena, raw: st.raw, alt: S.alt, Z, wb, n1, fermo, stile: st.raw || S.alt < -4 ? 'Standard' : 'Paesaggio', aeb: st.scena === 'sole' || (st.scena === 'panorama' && S.alt < 6 && S.alt > -4) });
     guida();
 
     $('azzera').hidden = !corr;
     $('togli').hidden = !foto;
     if (foto) $('msgfoto').textContent = usaFoto ? 'Foto letta: ' + X.scrivi(X.vicino(foto.t)) + ', f/' + foto.N.toFixed(1).replace('.', ',') + ', ISO ' + foto.iso + '. I valori in alto partono da questa misura per 20 minuti.' : 'La misura delle ' + hm(foto.quando) + ' non vale per l\'ora mostrata: uso la stima. Rifai la foto se serve.';
     $('meteo').textContent = p ? 'Per le ' + hm(t) + ': nuvole ' + p.tot + '%, raffiche ' + Math.round(p.raffica) + ' km/h, pioggia ' + p.pioggia + '%. Scaricato ' + new Date(p.presa).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : msgMeteo || 'Nessuna previsione per questo luogo e quest\'ora. Scegli il cielo qui sopra.';
+  }
+
+  // Stesso disegno, tagliato quanto taglia ogni focale.
+  let chiaveV = '';
+  function obiettivo(c, S, nub, scegli) {
+    const V = [['tutto', 'Tutto il panorama', 540], ['soggetto', 'Un soggetto nel paesaggio', 165], ['lontano', 'Un dettaglio lontano', 46]], k = [Math.round(S.alt), Math.round(S.ora / 4), nub.toFixed(1)].join();
+    $('domanda').hidden = st.scena === 'stelle';
+    if (!$('viste').children.length) $('viste').innerHTML = V.map(([q, n]) => `<button data-k="${q}"><svg aria-hidden="true"></svg><span>${n}</span></button>`).join('');
+    if (k !== chiaveV && vista === 'scatta') {
+      chiaveV = k;
+      V.forEach(([, , w], i) => { const s = $('viste').children[i].firstChild, h = Math.min(w, 400), cx = i ? 381 : 270, cy = i === 2 ? 207 : i ? 215 : 200; s.setAttribute('viewBox', `${cx - h / 2} ${cy - h / 2} ${h} ${h}`); s.innerHTML = D.paesaggio({ W: 540, H: 400, id: 'v' + i, sole: S, nubi: nub, orizzonte: .56, costa: .8 }); });
+    }
+    [...$('viste').children].forEach(b => { b.setAttribute('aria-pressed', b.dataset.k === st.scopo); b.onclick = () => scegli('scopo', b.dataset.k); });
+    const gia = st.lente === c.l && Math.abs(st.f[c.l] - c.f) <= 2;
+    $('cons').innerHTML = `<div class="soft">Monta il</div><div class="grande">${c.nome} a ${c.f} mm</div><p>${c.perche}</p><h3>Come comporre</h3><p>${c.trucco}</p><h3>Perché non gli altri</h3>${c.altri.map(([a, b]) => `<p><strong>${a}:</strong> ${b}</p>`).join('')}<button class="${gia ? '' : 'forte'}" ${gia ? 'disabled' : ''}>${gia ? 'I valori sono già per questo' : 'Usa questo e ricalcola'}</button>`;
+    $('cons').lastChild.onclick = () => { st.f[c.l] = c.f; scegli('lente', c.l); };
   }
 
   function guida() {
